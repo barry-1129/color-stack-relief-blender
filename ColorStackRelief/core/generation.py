@@ -22,6 +22,7 @@ from .. import progress as PG
 from . import color_engine as CE
 from . import exporters as EX
 from . import image_analysis as IA
+from . import matte as MT
 from . import mesh_builder as MB
 from . import mosaic as MO
 from . import quantize as QZ
@@ -106,7 +107,7 @@ def dither_block_for(w, h, size_x, size_y, nozzle=None):
     实测（同一张实拍图、100mm、600 精细度、兼容模式、极致档）：
     色点平均宽 1.12mm → **0.67mm**，相邻异色边 15.0% → 24.2%。
 
-    返回值同时写进生成参数与预览链路（``operators._dither_kw``），
+    返回值同时写进生成参数与预览链路（``operators._preview_dither_block``），
     两边口径漂移 = "预览一套、打印另一套"。
     """
     px = min(size_x / float(w), size_y / float(h))
@@ -114,96 +115,13 @@ def dither_block_for(w, h, size_x, size_y, nozzle=None):
 
 
 
-def build_relief_stacker(order, palette, prof, anchor_mode=None,
-                         dither_block=1):
-    """柱内叠色的配色器 —— **唯一构造处**，预览与实际生成共用。
-
-    ⚠ 预览与生成必须走同一份构造，否则会分叉：预览图看到的黑/绿/蓝/红是真的
-    会打出来，还是"预览一套、打印另一套"。同理见 operators._dither_kw。
-    所以面板与算子都不许自己 ``CE.CardStacker(...)``，一律走这里。
-
-    基底固定为 ``C.RELIEF_SUBSTRATE_KEY``（白）—— 滤光叠色模型的透射率标定物
-    就是"白底板 + 4 层色片"（``_STACK_LAM``），基底不是白会把整块板染成底色调。
-    单面/双面叠色卡同样把基底固定为白。
-
-    ``prof`` 是质量等级档位（``weights/_dither_kw`` 的来源），键缺失即取默认值，
-    这样预览（只有 prof）与生成（有完整 params）不会因为取值口径不同而漂移。
-
-    ``anchor_mode``（R7 重定义）经 ``C.ANCHOR_MODES`` 分派三档。**只有
-    relief 与 card（镜像分支）走锚点链路**（v1.22.0 起 mosaic 是照片聚类
-    直出，不建 CardStacker、不做凸包投影，故与此处无关）：
-      * ``basic`` 基础（8 色）：子集模型（legacy 路径，逐位兼容 v1.7.9）；
-      * ``stack`` 扩增（白底叠色 64 色）：定长 3 层网格、白基底固定（R7-①）；
-      * ``mix``   柱内混色（自由底 256 色）：定长 4 层网格、基底位四色放开
-        （R7-②），混色走「最近 32 锚点预选 + 精确投影」（near_k）。
-    层序搜索只在多集路径有意义（构造器内有 guard：order_perm → 强制 allow_repeat）。
-    """
-    am = C.ANCHOR_MODES.get(anchor_mode or C.DEFAULT_ANCHOR_MODE,
-                           C.ANCHOR_MODES[C.DEFAULT_ANCHOR_MODE])
-    near_k = int(am.get("near_k", 0))
-    # R8：质量档的 near_k 是**上限** —— 只在锚点档本身启用 kNN 时收窄
-    # （基础 8 锚点 / 双面镜像 near_k=0，全量枚举本就最小，恒不受影响）。
-    _qk = int(prof.get("near_k", 0) or 0)
-    if near_k and _qk:
-        near_k = min(near_k, _qk)
-    _mc = int(prof.get("max_components", 0) or 0)
-    if am.get("kind") == "grid":
-        return CE.CardStacker(
-            order, palette,
-            grid_depth=int(am["grid_depth"]),
-            base_key=C.RELIEF_SUBSTRATE_KEY,
-            weight_levels=float(prof.get("weight_levels", 0.0)),
-            merge_below=float(prof.get("merge_below", 0.0)),
-            dither_size=int(prof.get("dither", CE.DEFAULT_DITHER_SIZE)),
-            white_snap=float(prof.get("white_snap", 1.01)),
-            mirror=False,
-            dither_pattern=prof.get("dither_pattern"),
-            near_k=near_k, max_components=_mc,
-            dither_block=dither_block)
-    md = int(am["max_depth"])
-    allow_repeat = bool(am.get("allow_repeat", False))
-    order_perm = bool(am.get("order_perm", False))
-    return CE.CardStacker(
-        order, palette,
-        max_depth=md,
-        allow_repeat=allow_repeat,
-        order_perm=order_perm,
-        base_key=C.RELIEF_SUBSTRATE_KEY,
-        weight_levels=float(prof.get("weight_levels", 0.0)),
-        merge_below=float(prof.get("merge_below", 0.0)),
-        dither_size=int(prof.get("dither", CE.DEFAULT_DITHER_SIZE)),
-        white_snap=float(prof.get("white_snap", 1.01)),
-        mirror=False,
-        dither_pattern=prof.get("dither_pattern"),
-        max_components=_mc,
-        dither_block=dither_block)
-
-
 def build_card_stacker(keys, palette, prof, bands, base_key="W",
-                       mirror=False, anchor_mode=None, dither_block=1,
-                       white_outer=False):
-    """单面/双面叠色卡的配色器构造 —— **预览与生成共用**（R7 抽取）。
+                       mirror=False, dither_block=1, white_outer=False):
+    """单面/双面叠色卡的配色器构造 —— **预览与生成共用**。
 
-    与 ``build_relief_stacker`` 同理：面板/算子不许自己 ``CE.CardStacker(...)``
-    —— v1.9.0 的单面预览就是漏传 ``anchor_mode`` 的分叉：预览永远 8 锚点、
-    生成却按所选档位，"所见"与"所打"不一致。
+    基底固定为白（或调用方给的底色），使用基础子集锚点（每色至多一片），
+    不再保留已下线的锚点档位 / 混色模型兼容分支。
     """
-    am = C.ANCHOR_MODES.get(anchor_mode or C.DEFAULT_ANCHOR_MODE,
-                           C.ANCHOR_MODES[C.DEFAULT_ANCHOR_MODE])
-    allow_repeat = bool(am.get("allow_repeat", False)) and (not mirror)
-    order_perm = bool(am.get("order_perm", False)) and allow_repeat
-    grid_depth = int(am["grid_depth"]) if (am.get("kind") == "grid"
-                                           and not mirror) else None
-    if grid_depth and grid_depth > int(bands):
-        # 叠色层数不足以放下定长堆叠时按层数收敛（expand 只保留前 bands 层）
-        grid_depth = int(bands)
-    near_k = int(am.get("near_k", 0)) if not mirror else 0
-    # R8：质量档 near_k 上限只在锚点档启用 kNN 时收窄（0 = 无上限）
-    _qk = int(prof.get("near_k", 0) or 0)
-    if near_k and _qk:
-        near_k = min(near_k, _qk)
-    # v1.29.0：镜像链路也放开「每像素最多混几种」—— 否则三档质量只剩权重
-    # 量化这一点差异，极致/均衡实测逐像素一模一样（用户直接看出"看着一样"）。
     _mc = int(prof.get("max_components", 0) or 0)
     return CE.CardStacker(
         keys, palette, max_depth=int(bands), base_key=base_key,
@@ -211,10 +129,10 @@ def build_card_stacker(keys, palette, prof, bands, base_key="W",
         merge_below=float(prof.get("merge_below", 0.0)),
         dither_size=int(prof.get("dither", CE.DEFAULT_DITHER_SIZE)),
         white_snap=float(prof.get("white_snap", 1.01)),
-        mirror=mirror, dither_pattern=prof.get("dither_pattern"),
-        allow_repeat=allow_repeat, order_perm=order_perm,
-        grid_depth=grid_depth, near_k=near_k, max_components=_mc,
-        dither_block=dither_block, white_outer=white_outer)
+        mirror=mirror,
+        dither_pattern=prof.get("dither_pattern") or C.DEFAULT_DITHER_PATTERN,
+        max_components=_mc, dither_block=dither_block,
+        white_outer=white_outer)
 
 
 # ---------------------------------------------------------------------------
@@ -457,85 +375,13 @@ def show_true_colors(context=None):
     return n
 
 
-def compute_levels(grid, w, h, order, stack, height_mode="coloraware",
-                   brightness_weight=1.0, invert=False, gamma=1.0,
-                   progress=None):
-    """把每个像素映射成色带下标。"""
-    levels = []
-    for row in range(h):
-        line = []
-        gline = grid[row]
-        for col in range(w):
-            hv = CE.map_height(gline[col], order, mode=height_mode,
-                               brightness_weight=brightness_weight,
-                               invert=invert, gamma=gamma)
-            line.append(CE.height_to_layer_index(hv, stack))
-        levels.append(line)
-        if progress is not None and (row % 16 == 0):
-            progress(row / float(max(1, h)))
-
-    # 消除"两柱沿棱相切"的高度组合，否则浮雕会产生非流形棱
-    fixed = MB.resolve_manifold_conflicts(levels)
-    if fixed:
-        print("[叠色浮雕工坊] 已消解 %d 处非流形棱冲突" % fixed)
-    return levels
-
-
-def surface_quality_params(prof):
-    """表面混色（mix_model=surface）下的质量档参数适配（R21，v1.19.1）。
-
-    「像素」档的 ``dither=0`` + ``max_components=1`` 是为**透光锚点**设计的：
-    锚点集里有黑/绿/红等深色复合锚，「每像素取最近 1 锚、不抖动」仍能表达
-    暗部。表面混色的可达域只有 4 张膜 —— 这套参数在 surface 下退化成
-    「最近膜查找」：暗部整片摊给同一张膜（用户照片实测：Y 膜占比 0%、
-    view_dRGB 128 vs 均衡档 65，满屏粉/青大色块，2026-10-03）。
-    所以 surface 下保底有序抖动、放开单分量限制；权重粗量化
-    （weight_levels / merge_below）保留 —— 它只让混色组合更少、画面更平整，
-    不会锁死色相。
-    """
-    p = dict(prof)
-    if int(p.get("dither", 0) or 0) <= 0:
-        p["dither"] = CE.DEFAULT_DITHER_SIZE
-    if int(p.get("max_components", 0) or 0) == 1:
-        p["max_components"] = 0
-    return p
-
-
-def build_surface_mixer(keys, palette, prof, dither_block=1):
-    """表面混色（R19）的配色器构造 —— **预览与生成共用**。
-
-    【物理依据】不透明耗材（PLA Basic 等）顶面只见最上层色膜，层下膜片
-    全被盖住 —— 透光叠色模型（stack_present 系）承诺的棕/绿/深色不会出现
-    （实测 2026-09-30：官方预览与原图几乎一致，实物顶面却满屏饱和 CMY 色块）。
-
-    ⚠ v1.24.0（R29）更正：上面这条"物理依据"的真因**已查明一半**——
-    当时 100% 的像素柱在 4 片色膜之上还压着 0.6~1.7mm 的**同一种颜色**
-    （``_stacked_wall_mat`` 把 seq 贴在底板、余高填最外层色），光当然透不到
-    叠层。修成「色片贴柱顶」后，同一张照片的顶面呈现色 dE 中位 40.10→8.91。
-    所以"透光叠色在 PLA Basic 上不成立"这句话**不成立于几何 bug**；本函数
-    仍然是「不想赌耗材透光」时的安全档，不再是唯一正确档。
-    表面混色改用与浮雕分区配色同一引擎（凸包投影 + 抖动）：色点空间平均
-    =「印报纸」半色调，预览即实物顶面。
-    """
-    sp = surface_quality_params(prof)
-    return CE.Mixer(keys, palette,
-                    weight_levels=float(sp.get("weight_levels", 0.0)),
-                    merge_below=float(sp.get("merge_below", 0.0)),
-                    dither_size=int(sp.get("dither", CE.DEFAULT_DITHER_SIZE)),
-                    white_snap=float(sp.get("white_snap", 1.01)),
-                    dither_pattern=sp.get("dither_pattern"),
-                    max_components=int(sp.get("max_components", 0) or 0),
-                    dither_block=dither_block)
-
-
 def compute_card_plan(grid, w, h, keys, bands, palette=None,
                       weight_levels=0.0, merge_below=0.0,
                       dither_size=8, white_snap=1.01, base_key="W",
-                      mirror=False, progress=None, dither_pattern=None,
-                      anchor_mode=None, near_k_cap=0, max_components=0,
-                      dither_block=1, mix_model="translucent",
-                      color_match=None, min_feature_mm=0.0, pixel_mm=1.0,
-                      block_px=1, max_stacks=0, min_width_mm=0.0, below=(),
+                      mirror=False, progress=None, max_components=0,
+                      dither_block=1, color_match=C.DEFAULT_COLOR_MATCH,
+                      min_feature_mm=0.0, pixel_mm=1.0, block_px=1,
+                      max_stacks=0, min_width_mm=0.0, below=(),
                       base_first=False, pad_to=0, white_outer=False):
     """色深叠色卡：逐像素决定「外表面往里的颜色堆叠」。
 
@@ -543,60 +389,12 @@ def compute_card_plan(grid, w, h, keys, bands, palette=None,
     （外→内），长度 0..bands；空元组 = 纯白（双面模式=白×8，普通模式=
     只有底板，不叠色片）。
 
-    混色机制见 ``CE.CardStacker``：滤光锚点的凸包投影 + Bayer 有序抖动。
     ``bands`` 同时是搜索深度上限（能叠出的最深滤光组合）与每面层数。
-    ``mirror=True`` 时为**双面镜像八层**结构（v1.5）：四色可重复的多集
-    堆叠，呈现色 = 序列乘积的平方（参考 3MF 的叠色方案，2026-09 解码）。
-
-    ``anchor_mode``（R7 重定义）经 ``C.ANCHOR_MODES`` 分派：单面（mirror=False）
-    真正受控（基础 8 / 扩增 64 / 自由底 256）；双面（mirror=True）走
-    ``mirror_anchors``（自带多集枚举），下拉仅作展示、不改变双面的锚点集。
+    ``mirror=True`` 时为**双面镜像 12 层**结构：四色可重复的多集堆叠，
+    呈现色 = 序列乘积的平方。``color_match`` 默认「整块上色」；显式传
+    ``"dither"`` 才回退到旧的有序抖动路径。
     """
-    am = C.ANCHOR_MODES.get(anchor_mode or C.DEFAULT_ANCHOR_MODE,
-                           C.ANCHOR_MODES[C.DEFAULT_ANCHOR_MODE])
-    # 双面镜像分支强制走 mirror_anchors（自带多集），allow_repeat 在此被忽略。
-    allow_repeat = bool(am.get("allow_repeat", False)) and (not mirror)
-    order_perm = bool(am.get("order_perm", False)) and allow_repeat
-    grid_depth = int(am["grid_depth"]) if (am.get("kind") == "grid"
-                                           and not mirror) else None
-    if grid_depth and grid_depth > int(bands):
-        # 「叠色层数」不足以放下定长堆叠时按层数收敛（与旧 max_depth=bands
-        # 口径一致）；展开时每个半程只取 bands 层，放着不管会静默截断。
-        grid_depth = int(bands)
-    near_k = int(am.get("near_k", 0)) if not mirror else 0
-    # R8：质量档 near_k 上限只在锚点档启用 kNN 时收窄（0 = 无上限）
-    if near_k and near_k_cap:
-        near_k = min(near_k, int(near_k_cap))
-    # R19：表面混色（不透明耗材）—— 不走滤光锚点，直接凸包投影 + 块抖动
-    # 选**单色膜**；堆叠表示仍用元组（每面 bands 层全部同色），几何展开
-    # 与水密逻辑零改动。
-    if mix_model == "surface":
-        mixer = build_surface_mixer(keys, palette, dict(
-            weight_levels=weight_levels, merge_below=merge_below,
-            dither=dither_size, white_snap=white_snap,
-            dither_pattern=dither_pattern, max_components=max_components),
-            dither_block=dither_block)
-        stack_grid = []
-        for row in range(h):
-            gline = grid[row]
-            line = []
-            for col in range(w):
-                k = mixer.pick(gline[col], row=row, col=col)
-                line.append((k,) * max(1, int(bands)))
-            stack_grid.append(line)
-            if progress is not None and (row % 16 == 0):
-                progress(row / float(max(1, h)))
-        return mixer, stack_grid
-
-    # v1.30.0（R37）：整块上色 —— 一像素一叠法，不跨像素抖动。
-    # 抖动的物理前提（眼睛把相邻像素平均）在 0.4mm 喷嘴上不成立：实拍里每个
-    # 色点都被溢料包了一圈，远看是彩噪。这里改为 Lumina Studio 的做法：
-    # 最近堆叠 + 小区域合并。见 core/stack_match.py 顶部说明。
-    #
-    # ⚠ ``color_match=None`` 保留**旧行为**（CardStacker 抖动）：历史脚本 /
-    # 旧探针直接调本函数时没有这个参数，语义不能悄悄变。面板路径永远显式传值
-    # （``props.as_params`` 有 color_match，默认 solid）。
-    if str(color_match or "") == "solid":
+    if str(color_match) == "solid":
         matcher = build_stack_matcher(
             keys, palette,
             {"min_feature_mm": float(min_feature_mm or 0.0),
@@ -611,9 +409,8 @@ def compute_card_plan(grid, w, h, keys, bands, palette=None,
                              weight_levels=weight_levels,
                              merge_below=merge_below,
                              dither_size=dither_size, white_snap=white_snap,
-                             mirror=mirror, dither_pattern=dither_pattern,
-                             allow_repeat=allow_repeat, order_perm=order_perm,
-                             grid_depth=grid_depth, near_k=near_k,
+                             mirror=mirror,
+                             dither_pattern=C.DEFAULT_DITHER_PATTERN,
                              max_components=max_components,
                              dither_block=dither_block, below=below,
                              white_outer=white_outer)
@@ -685,86 +482,6 @@ def expand_single_stack(stack_grid, w, h, bands, key_to_mat, white_layers=4):
             for i in range(n):
                 out[i][row][col] = key_to_mat.get(full[i], white_mat)
     return out
-
-
-def interlock_core_bands(grids, skin, pixel_mm, nozzle_mm=None):
-    """把芯层的色界逐层错开，做出砌砖式的「错缝咬合」。
-
-    【为什么换掉填白】R43 把芯层填成整片基底色，确实断掉了贯穿缝，但代价是：
-    侧面一圈 0.4mm 白带（立面一半是白）、白料占一半、每块图案只剩 0.2mm 薄皮。
-    用户实拍判断"稍微增加了强度，但仍有较大风险"，并给出画法：在明显的颜色
-    分层处让某几层交叉叠过去 —— 这就是砌墙的错缝。
-
-    【怎么错】皮（最外 ``skin`` 层）一格不动，保证顶面/底面外观逐格不变；
-    芯层按厚度分成两段，前一段朝一个对角平移、后一段朝相反对角平移 —— 整条
-    色界在板厚中间处错一个台阶，就像砌墙的丁砖，Z 向直缝被这一步台阶打断。
-
-    【为什么只做两段、而不是每层各错一个方向】每多一段就多一层内部分界面，
-    三角数跟着涨。实测四层各错一向：贯穿 13.4%，但三角 591,440→872,306
-    （+47%）；两段错位只会产生 3 层内界面。
-
-    【错开量必须跟着线宽走】错得比一条挤出线宽还细，切片器会把它当噪声并回去，
-    等于没咬合（R40/R42 的教训：所有"最小可打印尺寸"都按喷嘴线宽缩放，写死
-    毫米会让 0.2 与 0.4 喷嘴输出逐格相同）。
-
-    就地改 ``grids`` 的芯层，返回统计字典。
-    """
-    n = len(grids)
-    h = len(grids[0])
-    w = len(grids[0][0])
-    stat = {"step_px": 0, "step_mm": 0.0, "changed": 0, "layers": 0,
-            "core_px": 0, "steps": 0}
-    if skin <= 0 or n <= 2 * skin:
-        return stat
-
-    lw = float(C.nozzle_width(nozzle_mm))
-    # 容差 0.2 格：0.417mm 的格 vs 0.42mm 的线宽是"一样粗"，不该让 ceil 把
-    # 错台从 1 格抬到 2 格（那样错台宽度平白翻倍、面数也翻倍）。
-    step = max(1, int(math.ceil(lw / max(1e-9, float(pixel_mm)) - 0.2)))
-
-    # 基准 = 皮的最内层（图案原样）。芯层全部从这一张图派生，避免"层 2 平移完
-    # 再拿层 2 当基准"造成逐层累积漂移。
-    src = grids[skin - 1]
-    core = list(range(skin, n - skin))
-    half = (len(core) + 1) // 2
-    # 两段各朝对角、方向相反：竖缝被 +x 段打断，横缝被 +y 段打断，中间那一处
-    # 两段之间错开 2×step，是整条缝最硬的一处"丁砖"。
-    shifts = ((step, step), (-step, -step))
-
-    for idx, i in enumerate(core):
-        dx, dy = shifts[0] if idx < half else shifts[1]
-        g = [[0] * w for _ in range(h)]
-        for r in range(h):
-            sr = r - dy
-            if sr < 0:
-                sr = 0
-            elif sr >= h:
-                sr = h - 1
-            srow = src[sr]
-            grow = g[r]
-            for c in range(w):
-                sc = c - dx
-                if sc < 0:
-                    sc = 0
-                elif sc >= w:
-                    sc = w - 1
-                grow[c] = srow[sc]
-        grids[i] = g
-
-    # 统计"最外层芯层相对图案挪动了多少格"，用来报"改动 N 格"
-    changed = 0
-    for r in range(h):
-        for c in range(w):
-            if (grids[skin][r][c] != src[r][c]
-                    or grids[-skin - 1][r][c] != src[r][c]):
-                changed += 1
-    stat["step_px"] = step
-    stat["step_mm"] = step * float(pixel_mm)
-    stat["changed"] = changed
-    stat["layers"] = len(core)
-    stat["core_px"] = h * w
-    stat["steps"] = 2 if len(core) > 1 else 1
-    return stat
 
 
 def estimate_card_swaps(band_mats, base_mat):
@@ -866,98 +583,28 @@ def _shell_split_sets(bm, base_idx, split_z):
     return base_faces, film_faces
 
 
-def compute_region(grid, w, h, order, base_mm, relief_mm,
-                   brightness_weight=1.0, invert=False, gamma=1.0,
+def compute_region(grid, w, h, base_mm, relief_mm,
                    quant_mm=C.REGION_QUANT_MM, progress=None,
-                   palette=None, weight_levels=0.0, merge_below=0.0,
-                   dither_size=CE.DEFAULT_DITHER_SIZE, white_snap=1.01,
-                   flat=False, dither_pattern=None,
-                   stacker=None, layer_mm=0.0, empty_key="W",
-                   max_components=0, dither_block=1):
-    """分区配色：逐像素算出「目标色层厚度」与「颜色键 / 柱内色片堆叠」。
+                   stacker=None, layer_mm=0.0, empty_key="W"):
+    """分区配色：逐像素算出「目标色层厚度」与柱内色片堆叠。
 
-    这是「同一层可以不同颜色」「同一根柱子可以是多色叠加」的落地 —— 材质由
-    像素颜色在色板凸包上的投影权重决定，不再由高度决定，所以同一个 Z 高度上
-    可以出现不同颜色，换色发生在 XY 平面内。
-
-    返回 ``(z_grid, key_grid, stack_grid)``：顶面绝对 Z 高度、顶面颜色键、
-    柱内色片堆叠（``stack_grid`` 为 None 表示走单色路径）。
-
-    ``stacker``（v1.7.9 柱内叠色）给出时改用**滤光锚点**配色：每个像素得到的
-    不是单一颜色，而是一叠色片（外→内，最多 ``RELIEF_STACK_DEPTH`` 片）。
-    ⚠ R20（v1.19.0）：滤光锚点的"呈现色"按**透射积**预测（C+Y=绿、M+Y=红棕
-    …）——这只在半透明耗材上成立。不透明耗材顶面只露最上层膜，所以默认的
-    表面混色下调用方应传 ``stacker=None``：每像素由 ``mixer`` 凸包投影直接
-    选**单张膜色** + 块抖动（预览即实物顶面）。``stacker=None`` 时
-    ``stack_grid`` 返回 None，几何走非叠色分支。
-    柱高取 ``max(层数 × layer_mm, 明暗厚度)``：
-      * 一方面保证叠层放得下（否则色片会被柱顶截断，颜色就丢了）；
-      * 另一方面明暗厚度仍在，浮雕的起伏感不被抹平。
-
-    ``empty_key`` 是"该像素一片色层都不用"时顶面用的材质键。**必须存在于
-    调用方的 ``key_to_mat``**：柱内叠色的基底恒为
-    ``constants.RELIEF_SUBSTRATE_KEY``（白，见该常量的说明），所以传它即可。
-    写死字面量会在"白色被自动挑色丢掉"时直接 KeyError。
-
-    【为什么必须叠层】旧的单色柱只有一个不透明色，从正上方看就是那一种耗材
-    的颜色，色彩表达完全靠抖动做**空间加色平均**；而 {W,C,M,Y} 四个色板色的
-    凸包最暗处 ≈ 中灰紫（亮度仅约 0.5），照片里所有亮度 < 0.5 的像素都会被
-    抬亮并染上紫调（实测黑→紫、深绿→蓝灰、棕发→粉紫）。改用滤光锚点后，
-    C+M+Y 叠印 = 黑、C+Y = 绿、C+M = 蓝、M+Y = 红都在可达域内 —— 实测同一张
-    照片远看 CIE76 色差中位由 9.78 降到 6.01，暗部（亮度<0.4）由 48.5/28.8
-    降到 36.5/18.4。证据：tests/t_diag_relief_color.py。
-
-    高度按 ``quant_mm`` 量化：一是贴合切片层高，二是把高度收敛到有限集合，
-    显著减少"四格高度区间存在公共交集"所造成的非流形棱。
-
-    ``flat=True`` 是**休眠路径**（v1.7.7 起无调用方）：明暗只映射到一段很窄的
-    高度区间（``FLAT_RELIEF_RATIO``），板面看起来基本是平的，但顶面仍是逐像素
-    混合色 → 俯视就能看见整张图。它曾支撑旧的「平整分层板」模式，该模式已在
-    v1.7.7 改成「单面叠色」（走叠色卡链路），这里保留纯算法便于日后回头做
-    "接近平板的浮雕"实验。
-
-    ``dither_size`` / ``weight_levels`` / ``merge_below`` 来自质量等级，
-    决定混色细腻度与同层用色种类（见 constants.QUALITY_LEVELS）。
-    """
+    ``stacker`` 由调用方按白底上色方式（整块上色 / 网点混色）构造：
+    每个像素得到一叠色片（外→内），柱高取 ``max(层数 × layer_mm, 明暗厚度)``，
+    保证叠层放得下、明暗起伏不被抹平。``empty_key`` 是空叠格顶面用的材质键，
+    必须存在于调用方的 ``key_to_mat``。"""
+    if stacker is None:
+        raise ValueError("stacker 不能为空（表面混色兼容模式已删除）")
     step = max(1e-4, float(quant_mm))
     floor_z = float(base_mm)
     relief_mm = float(relief_mm)
     span = relief_mm
-    if flat:
-        span = relief_mm * C.FLAT_RELIEF_RATIO
-        floor_z = float(base_mm) + (relief_mm - span)
-
-    # 一张图只建一次投影器（含查表缓存），逐像素复用
-    mixer = None
-    if stacker is None:
-        # R21：表面混色（stacker=None）下质量档语义适配 —— 「像素」档的
-        # dither=0 / max_components=1 是透光锚点语义，在 4 膜可达域上退化成
-        # 「最近膜查找」（暗部整片单膜色）。见 surface_quality_params。
-        # 注意本函数后续不再使用 dither_size / max_components，就地覆盖安全。
-        _sq = surface_quality_params(
-            {"dither": dither_size, "max_components": max_components})
-        dither_size = int(_sq["dither"])
-        max_components = int(_sq["max_components"])
-        mixer = CE.Mixer(order, palette, weight_levels, merge_below,
-                         dither_size, white_snap=white_snap,
-                         dither_pattern=dither_pattern,
-                         max_components=max_components,
-                         dither_block=dither_block)
     layer_mm = max(0.0, float(layer_mm or 0.0))
-
-    # v1.28.0（R35）：把明暗**拉满**整个起伏层。
-    # 原因：用户口径是"总厚 3.60mm"，而 cov = 1-亮度 只用到图像实际的明暗范围
-    # （麻将照最暗像素亮度约 0.17 → cov 上限 0.83），实测最高柱只有 3.20mm，
-    # 比承诺少 0.4mm。这里按**这张图自己的** cov 区间线性归一化：最亮 → 0、
-    # 最暗 → 1，于是最高柱正好等于 base + relief。
-    # 归一化只改高度，不碰配色（颜色仍按原 rgb 选）。
     _cov = []
     _lo, _hi = 1.0, 0.0
     for row in range(h):
         line = []
         for col in range(w):
-            c = CE.region_coverage(grid[row][col], brightness_weight,
-                                   invert, gamma)
+            c = CE.region_coverage(grid[row][col])
             line.append(c)
             if c < _lo:
                 _lo = c
@@ -971,50 +618,33 @@ def compute_region(grid, w, h, order, base_mm, relief_mm,
 
     z_grid = []
     key_grid = []
-    stack_grid = [] if stacker is not None else None
+    stack_grid = []
     for row in range(h):
         gline = grid[row]
         zl = []
         kl = []
-        sl = [] if stacker is not None else None
+        sl = []
         for col in range(w):
             rgb = gline[col]
             cov = _norm(_cov[row][col])
-            if stacker is not None:
-                st = tuple(stacker.pick(rgb, row, col))
-                # 空堆叠 = 该像素一片色层都不用（近白像素），顶面就是基底。
-                # ⚠ 这个兜底键**必须**是 key_to_mat 里真实存在的材质键 ——
-                # 写死 "W" 会在"白被自动挑色丢掉 + 底色≠白"时直接 KeyError
-                # （2026-09-22 实机：自动挑色给的天蓝/品红/黄三色，底板默认
-                # 天蓝 → key_to_mat 没有 W，默认参数一生成就崩）。
-                key = st[0] if st else empty_key
-            else:
-                st = None
-                key = CE.region_plan(
-                    rgb, order, row=row, col=col,
-                    brightness_weight=brightness_weight,
-                    invert=invert, gamma=gamma, mixer=mixer)[0]
+            st = tuple(stacker.pick(rgb, row, col))
+            # 空堆叠 = 该像素一片色层都不用（近白像素），顶面就是基底。
+            key = st[0] if st else empty_key
             k = int(round(cov * span / step))
             th = k * step
             if th < C.MIN_REGION_MM:
                 th = C.MIN_REGION_MM
             if st and layer_mm > 0.0:
-                # 叠层必须放得下：柱高不得低于"色片总厚"，否则顶面会截断色片、
-                # 呈现色不再是整叠的透射积（颜色直接丢失）
                 need = len(st) * layer_mm
                 if th < need:
                     th = need
             th = round(th, 6)
-            # 先归一到 6 位小数：顶点缓存按 round(...,6) 去重，这里保证
-            # "数学上相等的高度"在浮点上也严格相等，避免假的 T 型接点
             zl.append(round(floor_z + th, 6))
             kl.append(key)
-            if sl is not None:
-                sl.append(st)
+            sl.append(st)
         z_grid.append(zl)
         key_grid.append(kl)
-        if sl is not None:
-            stack_grid.append(sl)
+        stack_grid.append(sl)
         if progress is not None and (row % 16 == 0):
             progress(row / float(max(1, h)))
     return z_grid, key_grid, stack_grid
@@ -1215,9 +845,7 @@ def quality_profile(params):
     # 抖动图案（v1.7.2）与质量等级**正交**：等级决定"色阶多细 / 是否并项"，
     # 图案只决定颗粒的空间排布（两者边缘分布相同，还原度不变）。所以它是
     # 独立参数，不塞进 QUALITY_LEVELS 的三档里。
-    pat = params.get("dither_pattern") or C.DEFAULT_DITHER_PATTERN
-    prof["dither_pattern"] = pat if pat in C.DITHER_PATTERNS \
-        else C.DEFAULT_DITHER_PATTERN
+    prof["dither_pattern"] = C.DEFAULT_DITHER_PATTERN
     return prof
 
 
@@ -1253,14 +881,8 @@ def geometry_palette(params):
     返回 ``{键: sRGB}``；``None`` 表示不覆盖（下游落 BASE_COLORS 兜底）。
     """
     group = active_color_group(params)
-    palette = (C.color_group_palette(group, basis=params.get("color_basis"))
-               if group else None)
-    if params.get("use_bambu_palette") and group in (None, "cmyk"):
-        # 拓竹 CMYK 套装实测色只对 CMYK 组成立（它就是那四卷的实测值）。
-        if palette is None:
-            palette = {}
-        palette.update({k: C.BAMBU_CMYK_PRESET[k] for k in C.BAMBU_CMYK_PRESET})
-    return palette
+    return (C.color_group_palette(group, basis=params.get("color_basis"))
+            if group else None)
 
 
 def estimate_color_fidelity(grid, stack_grid, palette=None, dark_lum=0.3,
@@ -1452,6 +1074,54 @@ def resolve_palette(grid, params):
 # ---------------------------------------------------------------------------
 # 读图 + 目标色量化（三处调用点共用）
 # ---------------------------------------------------------------------------
+def matte_grid_of(params, w, h):
+    """把 params["matte"]（预览分辨率的 bool 数组）缩放到网格 (h, w)。
+
+    返回 ``(h, w)`` 的 numpy bool 数组；没有蒙版 / 蒙版全 True（没有背景）→
+    返回 None。全 False（抠光了）也返回数组，由调用方决定报错。
+    """
+    m = params.get("matte")
+    if m is None:
+        return None
+    try:
+        mg = MT.resize_nearest(m, int(h), int(w))
+    except Exception:  # noqa: BLE001
+        return None
+    if bool(mg.all()):
+        return None
+    return mg
+
+
+def _fill_matte_grid(grid, mg):
+    """把背景格（mg=False）涂成"主体里出现最多的那个颜色"。
+
+    这样量化 / 去斑 / 自动配色 / 全色块聚类看到的颜色集合与主体完全一致
+    （背景的蓝底不会拉偏色板），逐格配色也不额外多算新颜色；真正的几何
+    由调用方按蒙版跳过这些格子（见 mesh_builder 的 keep 参数）。
+    """
+    from collections import Counter
+    h = len(grid)
+    if h <= 0:
+        return grid
+    w = len(grid[0])
+    cnt = Counter()
+    for r in range(h):
+        row = grid[r]
+        mr = mg[r]
+        for c in range(w):
+            if mr[c]:
+                cnt[row[c]] += 1
+    if not cnt:
+        return grid
+    fill = cnt.most_common(1)[0][0]
+    out = []
+    for r in range(h):
+        row = grid[r]
+        mr = mg[r]
+        out.append([row[c] if mr[c] else fill for c in range(w)])
+    return out
+
+
 def _prepare_grid(image, out_w, out_h, params, want_raw):
     """``prepare_grid`` / ``prepare_grid_raw`` 的**唯一实现**，返回 5 元组。
 
@@ -1463,7 +1133,12 @@ def _prepare_grid(image, out_w, out_h, params, want_raw):
     if sampling not in C.SAMPLING_MODES:
         sampling = C.DEFAULT_SAMPLING
     grid, w, h = IA.read_image_grid(image, out_w, out_h, to_srgb=True,
-                                    sampling=sampling)
+                                    sampling=sampling,
+                                    crop=params.get("crop"))
+    # v1.0.23 抠图：背景格先填成主体常见色（见 _fill_matte_grid），几何另按蒙版跳过
+    _mg = matte_grid_of(params, w, h)
+    if _mg is not None and bool(_mg.any()):
+        grid = _fill_matte_grid(grid, _mg)
     # 原始目标网格必须在量化之前留一份（下面 quantize_grid 会原地换色）
     raw_grid = [[tuple(px) for px in line] for line in grid] if want_raw else None
 
@@ -1603,10 +1278,8 @@ def _generate_impl(params, _bm_slot=None):
     """按参数字典生成模型（实际实现；对外请调 :func:`generate`）。
 
     params 需要包含：
-        image, mode, resolution, size_mm, base_mm, relief_mm,
-        quality, allowed_colors(list[str]), base_key, height_mode,
-        anchor_mode, brightness_weight, invert, gamma,
-        use_bambu_palette, auto_palette
+        image, mode, resolution, size_mm, quality, mix_group, color_basis,
+        color_match, base_key, auto_palette
     返回统计 dict。
 
     mode 有五种几何：``relief`` 分层浮雕 / ``mosaic`` 平整色块板 /
@@ -1626,21 +1299,15 @@ def _generate_impl(params, _bm_slot=None):
         # 新模式，而不是掉回浮雕。
         mode = "mosaic"
     mode = mode if mode in C.MODE_IDS else "relief"
-    # v1.23.0：只给"模型最大厚度"时，在这里统一折算成 base/relief/band。
-    # **显式传了 max_thickness_mm 才覆盖** —— 旧脚本/旧测试只传
-    # base_mm/relief_mm 时逐位不变（这是最小改动原则，不是两套口径：
-    # GUI 走 as_params 也只写这四个派生值，公式唯一定义在 thickness_split）。
-    if params.get("max_thickness_mm"):
+    # 显式传 front_total_mm 时在这里折算成 base/relief/band（供内部调用与
+    # 面板 as_params 复用同一条厚度公式）。
+    if params.get("front_total_mm"):
         params = dict(params)
-        # v1.0.6：双面卡的层数是固定值（CARD_BANDS_PER_SIDE = 6），不跟面板
-        # 滑杆走。厚度拆分必须用同一个值 —— 否则按 4 层拆出 0.15mm/片，
-        # 几何按 6 层建出 12 片 → 实际厚度 1.80mm，与面板读数 1.20 不符。
         _tb = params.get("stack_bands", C.DEFAULT_STACK_BANDS)
         if mode == "card":
             _tb = C.CARD_BANDS_PER_SIDE
         split = C.thickness_split(
-            mode, params["max_thickness_mm"], _tb,
-            # v1.44.0：明信片的反面厚度由"最大凹刻深度"决定，与正面厚度分开
+            mode, params["front_total_mm"], _tb,
             params.get("back_depth_mm"))
         params["base_mm"] = split["base_mm"]
         params["relief_mm"] = split["relief_mm"]
@@ -1674,7 +1341,9 @@ def _generate_impl(params, _bm_slot=None):
     # v1.13.0 收口：v1.12 曾在本函数留一份内联"读图+量化"链路，导致上游
     # 预处理（当时是去背景）只有预览消费、模型没消费。本函数现在必须以
     # prepare_grid 为唯一网格来源，不许再开第二份链路。
-    src_w, src_h = int(image.size[0]), int(image.size[1])
+    # v1.0.20（照片去边框）：格数与长宽比按**裁后**尺寸算 —— 裁掉一圈白边后
+    # 若仍按原图比例分格，画面会被横向拉宽填满，模型明显变形。
+    src_w, src_h = IA.effective_size(image, params.get("crop"))
     if src_w <= 0 or src_h <= 0:
         raise ValueError("图片没有有效像素")
 
@@ -1720,6 +1389,13 @@ def _generate_impl(params, _bm_slot=None):
         grid, w, h, quant_stats = prepare_grid(image, out_w, out_h, params)
         raw_grid = None
     qnote = quant_note(quant_stats)
+    # v1.0.23 抠图：异形板蒙版（None = 没有抠图 / 蒙版全保留）
+    _mg = matte_grid_of(params, w, h)
+    keep2d = None
+    if _mg is not None:
+        if not bool(_mg.any()):
+            raise ValueError("抠图后没有保留任何区域：请用画笔刷回主体再生成")
+        keep2d = _mg.tolist()
     PG.update(0.12, "计算配色")
 
     # ---- 2. 自由配色 + 质量等级 ----
@@ -1786,22 +1462,6 @@ def _generate_impl(params, _bm_slot=None):
     _split_flat_base = (mode in ("relief", "single") and float(base_mm) > 1e-6)
     _build_base = 0.0 if _split_flat_base else float(base_mm)
 
-    # 共用底带（band_ratio）：该厚度内所有柱子统一用底色 —— 即"同一根柱子沿
-    # Z 轴分段换色"。用户可以调它（面板上的「共用底带」滑杆），质量等级只是
-    # 提供一个默认值（三个等级都是 0）。
-    #
-    # 【实测结论】它对换色次数**没有收益**：底带 0% / 20% 都是 25 次。原因见
-    # constants.QUALITY_LEVELS 的实测表 —— 每层总有"刚好在这一层到顶"的柱子
-    # 露出自己的颜色，泄漏量正好抵消底带省下的次数。所以它只适合"我就是想让
-    # 柱子下部也换一次色"的观感需求，默认关闭。band_ratio = 0 时下面退化成
-    # "基座面以下用底色"，与 v1.1 的竖墙行为完全一致。
-    user_band = params.get("band_ratio")
-    if user_band is None:
-        user_band = prof.get("band_ratio", 0.0)
-    band_mm = relief_mm * max(0.0, float(user_band))
-    band_mm = max(0.0, min(band_mm, relief_mm * 0.85))
-    band_top = base_mm + band_mm
-
     base_layer, stack = CE.build_stack(
         order=full_order, layer_ths=None, base_mm=base_mm,
         relief_mm=relief_mm, base_key=base_key, palette=palette)
@@ -1835,7 +1495,7 @@ def _generate_impl(params, _bm_slot=None):
     # 像素尺寸 < 喷嘴线宽时，1 像素抖动斑点物理上打不出来（切片器小特征
     # 过滤把它并回主导色 —— 实测 card 模式彩色全灭只剩白）。块边长把斑点
     # 提到 ≥ 1× 线宽（R18 当时取 2×，在 600 精细度上反而把色点撑成 1.0mm，
-    # 长边只剩 100 个色点 → 实拍"太糊"）；预览侧经 operators._dither_kw
+    # 长边只剩 100 个色点 → 实拍"太糊"）；预览侧经 operators._preview_dither_block
     # 调 dither_block_for 共用。
     dblk = dither_block_for(w, h, size_x, size_y,
                             nozzle=params.get("nozzle_mm"))
@@ -1856,10 +1516,6 @@ def _generate_impl(params, _bm_slot=None):
             print("[叠色浮雕工坊] 提示：色点已补到「一条挤出线宽」%.2fmm；"
                   "再想更细只能放大模型或换 0.2 喷嘴（%.2fmm 线）。"
                   % (_dot, C.nozzle_width("0.2")))
-    if params.get("mix_model", "surface") == "surface" \
-            and str(params.get("nozzle_mm") or "") == "0.2":
-        print("[叠色浮雕工坊] 提示：0.2 喷嘴可在拓竹里选 "
-              "'Bambu Lab A1 0.2 nozzle' 预设，线宽更细、色点更细腻。")
     if prof.get("detail_override"):
         print("[叠色浮雕工坊] 精细度 %d 高于「%s」档建议值 %d 的 2 倍 → "
               "已按逐格上色：不并块、不压色阶（每格 %.2fmm，台阶就是这个尺寸）"
@@ -1867,20 +1523,6 @@ def _generate_impl(params, _bm_slot=None):
                  int(prof.get("suggested_res") or 0), pixel_mm))
 
     # ---- 5. 几何 ----
-    height_mode = params.get("height_mode") or C.DEFAULT_HEIGHT_MODE
-    if height_mode not in C.HEIGHT_MODES:
-        height_mode = C.DEFAULT_HEIGHT_MODE
-    bw = float(params.get("brightness_weight", 1.0))
-    inv = bool(params.get("invert", False))
-    gam = float(params.get("gamma", 1.0))
-
-    # v1.7.7：只有高度方式选「分区配色」才走逐像素材质链路 —— relief 用它；
-    # mosaic / card 都不用（色块板按分区、叠色卡按"叠哪几片"决定材质，
-    # 与高度映射无关）。
-    # v1.44.0：postcard 的正面就是 relief，**强制**走这条链路 —— 即使旧工程/
-    # 旧脚本把 height_mode 传成别的，也不能掉到"色带叠色"那条已经下线的路。
-    use_region = (height_mode == "region") or (mode == "postcard")
-
     bm = bmesh.new()
     if _bm_slot is not None:
         # 登记给 generate() 的 finally（异常路径也能确定性释放，见该函数说明）
@@ -1912,12 +1554,8 @@ def _generate_impl(params, _bm_slot=None):
             dither_size=int(prof.get("dither", CE.DEFAULT_DITHER_SIZE)),
             white_snap=float(prof.get("white_snap", 1.01)),
             base_key=base_key, mirror=True,
-            dither_pattern=prof.get("dither_pattern"),
-            anchor_mode=params.get("anchor_mode", C.DEFAULT_ANCHOR_MODE),
-            near_k_cap=int(prof.get("near_k", 0) or 0),
             max_components=int(prof.get("max_components", 0) or 0),
             dither_block=dblk,
-            mix_model=params.get("mix_model", "surface"),
             color_match=params.get("color_match", C.DEFAULT_COLOR_MATCH),
             min_feature_mm=float(prof.get("min_feature_mm",
                                           C.MIN_PRINT_FEATURE_MM)),
@@ -1949,51 +1587,22 @@ def _generate_impl(params, _bm_slot=None):
                          _st.get("min_width_px", 0),
                          _st.get("thinned_px", 0)))
         grids = expand_mirror_stack(stack_grid, w, h, bands, key_to_mat)
-        # 8 个子层：grids[0] = 正面最外(顶) ... grids[-1] = 背面最外(底)。
-        # 几何：最底子层当"底面"（逐像素材质），上面 2*bands-1 层当色带。
-        #
-        # 【v1.37.0 / R44】兼容模式改成「错缝咬合」（替换 R43 的填白芯）。
-        # surface 模式每格 8 层是同一卷耗材，颜色柱体 8 层同色 → 色界从顶面
-        # 贯穿到底面。实测用户的 1.3mf：64,426 个内部分界点里 24,962 个
-        # （38.7%）在全部 8 层都是分界，折合约 4.16 m 贯穿弱线 —— 沿色界一掰就裂。
-        # R43 把芯层填成整片白确实断了缝，但用户实拍判定"仍有较大风险"，因为
-        # 图案只剩每面 0.2mm 薄皮、两片皮之间夹白，剖面依旧是一条直墙；同时
-        # 侧面多出 0.4mm 一圈白带（立面一半是白），观感上"精细度下降"。
-        # 现在改成砌墙的错缝：皮不动（外观逐格不变），芯层每层把色界按棋盘
-        # 翻向邻居、相位随层交替 → 相邻层色界互补，直缝被切成一齿一齿。
-        # ⚠ 只对 surface 生效：solid 模式的中间层参与呈色（叠色透光），不能动。
-        _core_layers = 0
-        _il = {"step_px": 0, "step_mm": 0.0, "changed": 0, "layers": 0,
-               "core_px": 0}
-        if str(params.get("mix_model", "surface")) == "surface":
-            _skin = int(C.CARD_SKIN_LAYERS)
-            if 0 < _skin < bands:
-                _il = interlock_core_bands(grids, _skin, pixel_mm,
-                                           params.get("nozzle_mm"))
-                _core_layers = len(grids) - 2 * _skin
-                print("[叠色浮雕工坊] 错缝咬合：内部 %d 层（%.2fmm）逐层朝相反"
-                      "方向错开 %.2fmm，改动 %d 格 —— 颜色交界不再是一条从上到"
-                      "下贯通的直缝（外观不变）"
-                      % (_core_layers, _core_layers * float(band_mm_c),
-                         _il["step_mm"], _il["changed"]))
         MB.build_stack_card(bm, w, h, size_x, size_y, band_mm_c, band_mm_c,
                             grids[:-1], key_to_mat["W"],
                             base_mats=grids[-1],
-                            progress=PG.stage(0.56, "建几何", 0.30))
+                            progress=PG.stage(0.56, "建几何", 0.30),
+                            keep=keep2d)
         swaps = estimate_card_swaps(grids, key_to_mat["W"])
         extra = {"stack_grid": stack_grid, "stacker": stacker,
                  "band_mats": grids, "stack_bands": bands,
-                 "band_mm_card": band_mm_c, "mirror_card": True,
-                 "core_layers": _core_layers, "interlock": _il}
+                 "band_mm_card": band_mm_c, "mirror_card": True}
     elif mode == "single":
         # 单面叠色卡（v1.0.2，v1.0.4 定版）：结构与 card 同一个建模器，但**不做
         # 背面镜像** —— 8 层彩膜全在观察者一侧，下面直接是 0.40mm 白底板
         # （切片出来正好 4 层白，反面纯白、同时挡横向串色）。
         #
-        # 为什么用透光叠色（mix_model="translucent"）而不是兼容模式：兼容模式
-        # 每格只一种料、靠相邻格并排混色，暗部天生偏亮（R26-C 实测近黑端留
-        # 29.3 ΔE）；用户这一版要的是"最大程度还原照片颜色"，所以强制走
-        # 滤光锚点那条能把颜色叠深的链路。
+        # 单面叠色走透光叠色模型（滤光锚点 + 镜像堆叠），顶面呈色由
+        # CE.stack_present_mirror 预测（预览同理）。
         #
         # v1.0.3：上色方式从「网点抖动」改成「整块上色」。用户 2026-11-09 看
         # 单面卡的视口/实拍后指出："不是点阵的，是一层一层叠色成需要的颜色"。
@@ -2021,14 +1630,8 @@ def _generate_impl(params, _bm_slot=None):
             dither_size=int(prof.get("dither", CE.DEFAULT_DITHER_SIZE)),
             white_snap=float(prof.get("white_snap", 1.01)),
             base_key="W", mirror=False,
-            dither_pattern=prof.get("dither_pattern"),
-            anchor_mode=params.get("anchor_mode", C.DEFAULT_ANCHOR_MODE),
-            near_k_cap=int(prof.get("near_k", 0) or 0),
             max_components=int(prof.get("max_components", 0) or 0),
             dither_block=dblk,
-            # v1.0.14（用户 2026-11-20）：单面平板也开放「上色方式」，
-            # 不再写死整块上色；默认仍取全局默认（solid）。
-            mix_model="translucent",
             color_match=params.get("color_match", C.DEFAULT_COLOR_MATCH),
             min_feature_mm=float(prof.get("min_feature_mm",
                                           C.MIN_PRINT_FEATURE_MM)),
@@ -2049,7 +1652,8 @@ def _generate_impl(params, _bm_slot=None):
         MB.build_stack_card(bm, w, h, size_x, size_y,
                             0.0 if _split_flat_base else _base,
                             band_mm_c, grids, key_to_mat["W"],
-                            progress=PG.stage(0.56, "建几何", 0.30))
+                            progress=PG.stage(0.56, "建几何", 0.30),
+                            keep=keep2d)
         if _split_flat_base:
             # 白底板另建（见入口 _split_flat_base 的说明），柱体整体上抬。
             for _v in bm.verts:
@@ -2061,10 +1665,7 @@ def _generate_impl(params, _bm_slot=None):
                  "single_below": _below, "single_white_mm": _wl * band_mm_c,
                  # 底板 + 白隔离垫的总高：顶点色在这条平面以下统一涂白，
                  # 否则视口翻到反面会看到正面的照片（v1.0.3 用户反馈）。
-                 "single_pad_mm": _base + _wl * band_mm_c,
-                 "core_layers": 0,
-                 "interlock": {"step_px": 0, "step_mm": 0.0,
-                               "changed": 0, "layers": 0, "core_px": 0}}
+                 "single_pad_mm": _base + _wl * band_mm_c}
     elif mode == "mosaic":
         # 平整色块板（v1.22.0）：照片聚类 N 色 → 逐像素分区 → **顶面等高**的板。
         #
@@ -2104,7 +1705,8 @@ def _generate_impl(params, _bm_slot=None):
         mat_grid = [[key_to_mat[k] for k in line] for line in key_grid]
         MB.build_stack_card(bm, w, h, size_x, size_y, base_mm, relief_mm,
                             [mat_grid], base_mat,
-                            progress=PG.stage(0.46, "建几何", 0.40))
+                            progress=PG.stage(0.46, "建几何", 0.40),
+                            keep=keep2d)
         swaps = estimate_card_swaps([mat_grid], base_mat)
         # 色块板的几何里没有"叠色层序"，stack 清空 —— 否则元信息会把浮雕的
         # 色带高度表印给色块板，用户照着去切片软件设换料高度（数值完全对不上）。
@@ -2116,36 +1718,13 @@ def _generate_impl(params, _bm_slot=None):
                  "band_mm_card": relief_mm, "mirror_card": False}
         if raw_grid is not None:
             extra["gamut"] = MO.gamut_report(raw_grid, grid, quant_stats)
-    elif use_region:
-        # 逐像素投影出叠加权重 → 逐像素独立选材质。同一个 Z 高度上可以出现
-        # 不同颜色，换色发生在 XY 平面。
-        #
-        # R20（v1.19.0）【混色模型接入浮雕】：透光叠色模型（v1.7.9 滤光锚点，
-        # C+Y=绿 / M+Y=红棕 / C+M+Y=黑的承诺）在**不透明耗材**（PLA Basic 等）
-        # 上不成立 —— 顶面只露最上层色膜，规划出的"绿"印出来是青、"红棕"是
-        # 品红（实测 2026-09-30：用户浮雕满屏粉/青，与原图色相完全对不上；
-        # 与 R19 叠色卡翻车同根因，当时只修了卡式两条路）。
-        # 默认「表面混色」改走与 region_plan 同一引擎（凸包投影 + 块抖动）：
-        # 顶面 = 单膜半色调，预览即实物。代价要讲清楚：四色凸包最暗只到中灰、
-        # 色片并排无叠印双重吸收，暗部照片整体被抬亮。
-        #
-        # ⚠ v1.24.0（R29）**推翻上面这条归因**：那次翻车不是"透光叠色在
-        # 不透明耗材上不成立"，而是几何把叠层埋在了柱底 —— ``_stacked_wall_mat``
-        # 让 4 片色膜贴着底板、柱顶 0.6~1.7mm 全用最外层色填充，光根本进不到
-        # 叠层。改成「色片贴柱顶」后，同一张照片的顶面呈现色 dE 中位 40.10→
-        # 8.91、p90 66.82→16.65（按 Palette_256 实拍标定的反射模型算）。
-        # 所以 v1.24.0 起默认回到「叠层混色」（mix_model="translucent"），
-        # 「单色平铺」作为不依赖耗材透光的安全档保留。
-        # 三档锚点模型只在叠层混色下生效（单色平铺下顶面只有膜色半色调）。
-        # 混色模型不改变几何与水密口径：单色平铺下 stack_grid 为 None，
-        # 走非叠色的 build_relief 分支（layer_mats=None 路径）。
-        # R7（v1.10.0）：「柱内叠色」复选框已删除 —— 透光模型下叠色链路
-        # **常开**，可达色域由「锚点模式」下拉控制（基础 8 / 扩增 64 / 自由底
-        # 256）。旧的 relief_stack 参数不再读取（旧脚本传了也会被忽略）。
-        # 柱内叠色的基底恒为白（C.RELIEF_SUBSTRATE_KEY）：透射率模型的
-        # 标定物就是"白底板 + 4 层色片"，基底若不是白，底色的滤光会把
-        # 整块板染成底色调（默认底色天蓝 → 发青），模型与实打分叉。
-        # 所以这条链路的材质表按白基底重建一次，底板也随即变成白的。
+    else:
+        # 逐像素独立选材质：同一个 Z 高度上可以出现不同颜色，换色发生在 XY
+        # 平面。叠色浮雕的配色与几何和双面平板叠色一致：每根柱顶贴「正面
+        # bands 片 + 逆序回文」的色膜堆叠（mirror_anchors），基底恒为白
+        # （C.RELIEF_SUBSTRATE_KEY）—— 透射率模型的标定物就是「白底板 +
+        # 色片」，基底不是白会把整块板染成底色调。明信片的反面板是底板色，
+        # 材质表里一并并入。
         substrate = C.RELIEF_SUBSTRATE_KEY
         # v1.44.0：明信片的反面板是**底板色**（默认白），它可能不在这组配色
         # 的 keys 里（例如 RYBW 组把底板设成青）—— 建表时一并并进去，
@@ -2157,63 +1736,45 @@ def _generate_impl(params, _bm_slot=None):
             _mat_order, palette, substrate)
         base_mat = key_to_mat[substrate]
         base_key_used = base_key if mode == "postcard" else substrate
-        # R20：表面混色不走锚点叠色器（stacker=None → compute_region 的
-        # Mixer 凸包投影分支）。⚠ Mixer 的键集必须含白：自动配色选出的
-        # keys 可能没有 W，而键集缺 W 时近白像素没有"纯白顶点"可投影
-        # （white_snap 也会因 W 不在键集被跳过）→ 近白被拆成彩色混合。
-        # 材质表已按 base_key 强制并入 W，这里给配色器补上同一个键。
-        _mix_model = str(params.get("mix_model", "surface"))
-        mix_order = full_order
-        stacker = None
-        if _mix_model == "surface":
-            if substrate not in mix_order:
-                mix_order = list(mix_order) + [substrate]
-        else:
-            # v1.28.0（R35）用户口径：**叠色浮雕的色彩形成与双面平板叠色一致**
-            # —— 不再用单面 4 片锚点（8/64/256），改成双面卡那套镜像多集配色器
-            # （mirror_anchors，35 个回文多集），几何上把「正面 4 片 + 镜像 4 片」
-            # 共 8 层回文贴在柱顶。两个叠色模式从此同一套色板 / 锚点 / 呈色模型。
-            #
-            # v1.30.0（R37）：默认改「整块上色」—— 一像素一叠法，整图先匹配再
-            # 合并碎色块；只有用户显式选「网点混色」才走旧的 CardStacker 抖动。
-            _cm = str(params.get("color_match", C.DEFAULT_COLOR_MATCH))
-            if _cm == "solid":
-                stacker = build_stack_matcher(
-                    full_order, palette, prof,
-                    int(params.get("stack_bands", C.DEFAULT_STACK_BANDS)),
-                    grid=grid, w=w, h=h, base_key=substrate, mirror=True,
-                    pixel_mm=pixel_mm, progress=PG.stage(0.20, "逐格配色", 0.16),
-                    white_outer=True)
+        _bands = int(params.get("stack_bands", C.DEFAULT_STACK_BANDS))
+        _cm = str(params.get("color_match", C.DEFAULT_COLOR_MATCH))
+        # 配色器键集必须含白基底（自动配色可能选出不含 W 的色集；
+        # 材质表这边已按 base_key 并入 substrate，这里补上同一个键）。
+        _stack_order = list(full_order)
+        if substrate not in _stack_order:
+            _stack_order.append(substrate)
+        if _cm == "solid":
+            stacker = build_stack_matcher(
+                _stack_order, palette, prof, _bands,
+                grid=grid, w=w, h=h, base_key=substrate, mirror=True,
+                pixel_mm=pixel_mm, progress=PG.stage(0.20, "逐格配色", 0.16),
+                white_outer=True)
+            if getattr(stacker, "stats", None):
                 print("[叠色浮雕工坊] 整块上色：%d 种叠法，合并碎色块 %d 格"
                       % (stacker.stats["unique_stacks"],
                          stacker.stats["merged_px"]))
-            else:
-                stacker = build_card_stacker(
-                    full_order, palette, prof,
-                    int(params.get("stack_bands", C.DEFAULT_STACK_BANDS)),
-                    base_key=substrate, mirror=True, anchor_mode=None,
-                    dither_block=dblk, white_outer=True)
+        else:
+            stacker = build_card_stacker(
+                _stack_order, palette, prof, _bands,
+                base_key=substrate, mirror=True, dither_block=dblk,
+                white_outer=True)
         z_grid, key_grid, stack_grid = compute_region(
-            grid, w, h, mix_order, _build_base, relief_mm,
-            brightness_weight=bw, invert=inv, gamma=gam,
-            palette=palette,
-            weight_levels=float(prof.get("weight_levels", 0.0)),
-            merge_below=float(prof.get("merge_below", 0.0)),
-            white_snap=float(prof.get("white_snap", 1.01)),
-            dither_size=int(prof.get("dither", CE.DEFAULT_DITHER_SIZE)),
-            dither_pattern=prof.get("dither_pattern"),
+            grid, w, h, _build_base, relief_mm,
             stacker=stacker, layer_mm=C.RELIEF_LAYER_MM,
             empty_key=C.RELIEF_SUBSTRATE_KEY,
-            max_components=int(prof.get("max_components", 0) or 0),
-            dither_block=dblk,
             progress=PG.stage(0.36, "逐格配色与定高", 0.24))
-        if _mix_model == "surface":
-            print("[叠色浮雕工坊] 混色模型=表面混色：顶面按单膜半色调规划"
-                  "（透光叠色的棕/绿/深色在 PLA Basic 等不透明耗材上不存在；"
-                  "暗部偏亮是四色的物理上限）")
         fixed = MB.resolve_manifold_conflicts(z_grid, max_passes=40)
         if fixed:
             print("[叠色浮雕工坊] 已消解 %d 处非流形棱冲突" % fixed)
+        if keep2d is not None:
+            # 抠图：背景格柱高归零 → build_relief 整列跳过（Hc<=1e-9: continue），
+            # 相邻主体柱朝向它的那面走"裸露外墙"分支，异形轮廓自然闭合。
+            for _r in range(h):
+                _zr = z_grid[_r]
+                _kr = keep2d[_r]
+                for _c in range(w):
+                    if not _kr[_c]:
+                        _zr[_c] = 0.0
         # 顶面材质 = 堆叠的**最外层**（光最先穿过的那一片）
         mat_grid = [[key_to_mat[k] for k in line] for line in key_grid]
 
@@ -2232,8 +1793,15 @@ def _generate_impl(params, _bm_slot=None):
             _need = _depth * C.RELIEF_LAYER_MM
             # 柱高必须放得下 8 片（0.8mm）—— compute_region 只按「配色器给的
             # 片数（4）」钳到 0.4mm，不改的话低位柱的色片会被裁掉。
-            z_grid = [[max(float(z), float(_build_base) + _need) for z in line]
-                      for line in z_grid]
+            if keep2d is not None:
+                # v1.0.23 抠图：背景格保持 0 柱高，不能被下面"柱高下限"抬起来
+                z_grid = [[(0.0 if not keep2d[_r][_c]
+                            else max(float(z), float(_build_base) + _need))
+                           for _c, z in enumerate(line)]
+                          for _r, line in enumerate(z_grid)]
+            else:
+                z_grid = [[max(float(z), float(_build_base) + _need) for z in line]
+                          for line in z_grid]
             # ---- 白色下沉两层（v1.45.0 / R56）----
             # 用户口径：彩色部分要比白色部分高 2 层（0.2mm），也就是白色部分
             # 下降两层。实现上只降**空叠**格（一片色膜都没用 = 纯白留白），
@@ -2243,9 +1811,12 @@ def _generate_impl(params, _bm_slot=None):
                 _sink = float(C.POST_WHITE_SINK_MM)
                 _wpx = 0
                 _new = []
-                for line_st, line_z in zip(stack_grid, z_grid):
+                for _r, (line_st, line_z) in enumerate(zip(stack_grid, z_grid)):
                     _row = []
-                    for st, z in zip(line_st, line_z):
+                    for _c, (st, z) in enumerate(zip(line_st, line_z)):
+                        if keep2d is not None and not keep2d[_r][_c]:
+                            _row.append(0.0)      # 抠图背景格：保持 0 柱高
+                            continue
                         # v1.0.7：空叠是 ("W",)*bands 而不是 ()，必须用统一判据
                         if stack_is_blank(st, substrate):
                             _row.append(float(z) - _sink)
@@ -2275,7 +1846,7 @@ def _generate_impl(params, _bm_slot=None):
         #
         # 【v1.48.0 / R65 修正】这两行原先无条件赋值 C.POST_RIM_MM，只靠
         # 下面 `if mode == "postcard"` 挡住「抬边」这一件事 —— 但 `_rim_mm`
-        # 本身已经变成 1.50 了。而默认浮雕走的就是 `use_region`，于是 relief
+        # 本身已经变成 1.50 了。而浮雕走的就是叠色区域链路，于是 relief
         # 拿到 _rim_mm=1.5 却没有建边框（build_rim 只在 postcard 分支调），
         # 最终 `res["size_mm"]` 比真实包围盒多报 3mm（实测 100mm 图报 103.0）。
         # 面板与质量报告读的是 meta，所以用户看不见；但任何按返回值排版/报价
@@ -2291,6 +1862,8 @@ def _generate_impl(params, _bm_slot=None):
             for _r in range(h):
                 _edge_r = (_r < _lip) or (_r >= h - _lip)
                 for _c in range(w):
+                    if keep2d is not None and not keep2d[_r][_c]:
+                        continue
                     if _edge_r or _c < _lip or _c >= w - _lip:
                         if z_grid[_r][_c] < _ztop:
                             z_grid[_r][_c] = _ztop
@@ -2323,9 +1896,6 @@ def _generate_impl(params, _bm_slot=None):
                     if zc > float(base_mm) + 1e-9:
                         all_z.add(zc)
             del _nmax
-        else:
-            if band_top is not None:
-                all_z.add(round(float(band_top), 6))
         for line in z_grid:
             all_z.update(line)
         zb_region = sorted(all_z)
@@ -2337,32 +1907,20 @@ def _generate_impl(params, _bm_slot=None):
         _side_own = bool(params.get("relief_side_own",
                                     C.DEFAULT_RELIEF_SIDE_OWN))
 
-        if layer_mats is not None:
-            # 柱内叠色与「共用底带」互斥：两者抢 Z 轴上同一段空间，底带会把
-            # 色片盖掉。叠色链路下底带一律退回到基座面。
-            MB.build_relief(bm, None, w, h, size_x, size_y, None,
-                            zb_region, [base_mat], [base_mat],
-                            solid_base=True, top_cap=True,
-                            z_grid=z_grid, mat_grid=mat_grid,
-                            base_band_mm=base_mm,
-                            layer_mats=layer_mats,
-                            layer_band_mm=C.RELIEF_LAYER_MM,
-                            body_own=_side_own,
-                            progress=PG.stage(0.62, "建几何", 0.24))
-            swaps = estimate_swaps_stacked(layer_mats, z_grid, _build_base,
-                                           layer_h=C.RELIEF_LAYER_MM,
-                                           top_mat_grid=mat_grid,
-                                           body_own=_side_own,
-                                           base_mat=base_mat)
-        else:
-            MB.build_relief(bm, None, w, h, size_x, size_y, None,
-                            zb_region, [base_mat], [base_mat],
-                            solid_base=True, top_cap=True,
-                            z_grid=z_grid, mat_grid=mat_grid,
-                            base_band_mm=band_top,
-                            progress=PG.stage(0.62, "建几何", 0.24))
-            swaps = estimate_swaps(mat_grid, z_grid, _build_base,
-                                   band_mm=band_mm, band_mat=base_mat)
+        MB.build_relief(bm, None, w, h, size_x, size_y, None,
+                        zb_region, [base_mat], [base_mat],
+                        solid_base=True, top_cap=True,
+                        z_grid=z_grid, mat_grid=mat_grid,
+                        base_band_mm=base_mm,
+                        layer_mats=layer_mats,
+                        layer_band_mm=C.RELIEF_LAYER_MM,
+                        body_own=_side_own,
+                        progress=PG.stage(0.62, "建几何", 0.24))
+        swaps = estimate_swaps_stacked(layer_mats, z_grid, _build_base,
+                                       layer_h=C.RELIEF_LAYER_MM,
+                                       top_mat_grid=mat_grid,
+                                       body_own=_side_own,
+                                       base_mat=base_mat)
 
         if _split_flat_base:
             # v1.0.15：柱体从 z=0 建（底板另建），这里整体上抬 base_mm，
@@ -2391,7 +1949,7 @@ def _generate_impl(params, _bm_slot=None):
             _back = float(params.get("post_back_mm") or 0.0)
             if _back <= 0.0:
                 _sp = C.thickness_split(
-                    "postcard", params.get("max_thickness_mm")
+                    "postcard", params.get("front_total_mm")
                     or C.POST_FRONT_MM,
                     params.get("stack_bands", C.DEFAULT_STACK_BANDS),
                     params.get("back_depth_mm"))
@@ -2411,7 +1969,8 @@ def _generate_impl(params, _bm_slot=None):
             MB.build_engraved_back(bm, w, h, size_x, size_y, _back,
                                    _depth, _plate_mat,
                                    level_mm=C.POST_ENGRAVE_LEVEL_MM,
-                                   progress=PG.stage(0.86, "反面凹刻", 0.06))
+                                   progress=PG.stage(0.86, "反面凹刻", 0.06),
+                                   keep=keep2d)
             # ---- 四周外扩的实心边框（v1.0.13：挪到公共段，全模式统一建）----
             # 明信片这里不再单独调用，否则会叠出第二圈。
             # 刻了几格按**几何实际用的量化 z** 数，不能按原始浮点深度数
@@ -2452,25 +2011,6 @@ def _generate_impl(params, _bm_slot=None):
                           "post_depth": _depth, "post_px": _used,
                           "post_back_key": base_key})
 
-    else:
-        levels = compute_levels(
-            grid, w, h, full_order, stack,
-            height_mode=height_mode, brightness_weight=bw,
-            invert=inv, gamma=gam,
-            progress=PG.stage(0.36, "逐格配色", 0.24))
-
-        z_by_level = [layer.z_hi for layer in stack]
-        MB.build_relief(bm, levels, w, h, size_x, size_y, z_by_level,
-                        z_bounds, mat_by_level, side_mats,
-                        solid_base=True, top_cap=True,
-                        progress=PG.stage(0.62, "建几何", 0.24))
-
-        # 色带模式下同一 Z 高度必然同材质：换色次数 = 跨越的色带数
-        used = set()
-        for line in levels:
-            used.update(line)
-        swaps = (max(0, len(used) - 1), len(used))
-        extra = {"levels": levels}
 
     # ---- 四周竖直外框（v1.0.13：五种模式统一加，用户 2026-11-18）----
     PG.update(0.88, "加外框")
@@ -2478,6 +2018,11 @@ def _generate_impl(params, _bm_slot=None):
     # （浮雕/明信片的最高点各不相同，不能写死某个厚度）。
     # 顶面与模型最高处齐平、用底板色 → 四边是一整圈竖直平墙；
     # 画面本身一格不动，成品外形 = 画面 + 2×MODEL_RIM_MM。
+    if keep2d is not None and _rim_mm > 0.0:
+        # 抠图后模型外轮廓不是整张画布矩形：矩形外框会悬空在背景处，
+        # 且把"只保留人物"的异形板又框回一个方框 —— 直接不建外框。
+        print("[叠色浮雕工坊] 抠图模式：不生成四周外框（外轮廓即主体轮廓）")
+        _rim_mm = 0.0
     if _rim_mm > 0.0 and bm.verts:
         _rz0 = min(v.co.z for v in bm.verts)
         _rz1 = max(v.co.z for v in bm.verts)
@@ -2498,6 +2043,13 @@ def _generate_impl(params, _bm_slot=None):
     # center_and_ground 会把所有顶点整体下移 min(z) —— 记下原始最低点，
     # 后面算明信片"正面/背板分界平面"要用（见 v1.45.0 的显示色分体处理）。
     _z_min_before = min((v.co.z for v in bm.verts), default=0.0)
+    # v1.0.23 抠图：异形底板要在同一坐标系里按蒙版建，必须知道柱体被平移了多少
+    _cg_dx = _cg_dy = 0.0
+    if bm.verts:
+        _cg_dx = (min(v.co.x for v in bm.verts)
+                  + max(v.co.x for v in bm.verts)) * 0.5
+        _cg_dy = (min(v.co.y for v in bm.verts)
+                  + max(v.co.y for v in bm.verts)) * 0.5
     MB.center_and_ground(bm, size_x, size_y)
 
     # ---- v1.0.15：底板单独成一块实体 ----
@@ -2509,11 +2061,23 @@ def _generate_impl(params, _bm_slot=None):
     if _split_flat_base and bm.verts:
         for _v in bm.verts:
             _v.co.z += base_mm
-        _bxs = [v.co.x for v in bm.verts]
-        _bys = [v.co.y for v in bm.verts]
         _bm_base = bmesh.new()
-        MB.build_box(_bm_base, min(_bxs), max(_bxs), min(_bys), max(_bys),
-                     0.0, float(base_mm), base_mat)
+        if keep2d is not None:
+            # v1.0.23 抠图：底板与主体同形（异形板），坐标跟柱体同样居中
+            MB.build_plate(_bm_base, keep2d, size_x, size_y, 0.0,
+                           float(base_mm), base_mat,
+                           offset=(-_cg_dx, -_cg_dy))
+        else:
+            _bxs = [v.co.x for v in bm.verts]
+            _bys = [v.co.y for v in bm.verts]
+            MB.build_box(_bm_base, min(_bxs), max(_bxs), min(_bys), max(_bys),
+                         0.0, float(base_mm), base_mat)
+
+    # v1.0.23 抠图：实物外形 = 主体包围盒（不再等于画布幅面，也不再有外框）
+    _out_size = (size_x + 2.0 * _rim_mm, size_y + 2.0 * _rim_mm)
+    if keep2d is not None and bm.verts:
+        _out_size = (max(v.co.x for v in bm.verts) - min(v.co.x for v in bm.verts),
+                     max(v.co.y for v in bm.verts) - min(v.co.y for v in bm.verts))
 
     boundary, nonmanifold, pinch = MB.count_bad_edges(bm, split=True)
     degenerate = MB.count_degenerate_faces(bm, C.EPS_AREA2)
@@ -2525,13 +2089,7 @@ def _generate_impl(params, _bm_slot=None):
         pinch += _p2
         degenerate += MB.count_degenerate_faces(_bm_base, C.EPS_AREA2)
 
-    # 共用底带只在"逐像素材质"的链路里生效（色带叠色模式下"色带"本身就是
-    # 颜色结构，没有底带的位置）。柱内叠色与它**互斥** —— 两者抢 Z 轴上同一
-    # 段空间，色片会被底带盖掉，所以叠色链路下底带一律不生效，元信息也照实
-    # 报 0（曾有版本报 0.75 而几何根本没用它，用户以为设了却没效果）。
-    band_used = (round(band_mm, 4)
-                 if (use_region and band_top and extra.get("layer_mats") is None)
-                 else 0.0)
+    band_used = 0.0
 
     # ---- 6. 落成对象 ----
     PG.update(0.91, "写入场景")
@@ -2704,7 +2262,6 @@ def _generate_impl(params, _bm_slot=None):
     obj["cstack_meta"] = _json_dumps({
         "versions": C.ADDON_VERSION_STR,
         "mode": mode,
-        "height_mode": height_mode,
         "quality": prof["key"],
         "quality_cn": prof["cn"],
         "palette": list(keys),
@@ -2712,7 +2269,7 @@ def _generate_impl(params, _bm_slot=None):
         "base_key_requested": base_key,
         "band_mm": band_used,
         "grid": [w, h],
-        "size_mm": [round(size_x, 3), round(size_y, 3)],
+        "size_mm": [round(_out_size[0], 3), round(_out_size[1], 3)],
         "pixel_mm": round(pixel_mm, 3),
         "dither_block": dblk,
         "stack": [{"key": l.key, "z_lo": round(l.z_lo, 4), "z_hi": round(l.z_hi, 4)}
@@ -2751,6 +2308,11 @@ def _generate_impl(params, _bm_slot=None):
             "outer_mm": (round(size_x + 2.0 * _rim_mm, 3),
                          round(size_y + 2.0 * _rim_mm, 3)),
         } if mode == "postcard" else None),
+        # v1.0.23 抠图：蒙版保留占比（None = 没抠图）
+        "matte": (None if _mg is None else {
+            "kept_frac": round(float(_mg.mean()), 4),
+            "grid": [w, h],
+        }),
         "quantize": (None if not quant_stats or quant_stats.get("skipped")
                      or not quant_stats.get("k")
                      else {"k": quant_stats.get("k"),
@@ -2799,7 +2361,6 @@ def _generate_impl(params, _bm_slot=None):
         "mode": mode,
         # v1.45.4（R61）：内存预算与自动降档的实际结果（面板/导出报告都说这个）
         "mem": _mem,
-        "height_mode": height_mode,
         "quality": prof["key"],
         "quality_cn": prof["cn"],
         "quality_profile": prof,
@@ -2820,7 +2381,7 @@ def _generate_impl(params, _bm_slot=None):
         "grid": (w, h),
         # v1.45.1 / R57：明信片四周外扩了一圈边框，**外形**比画面大 2×rim。
         # 这里报的是实物的外形尺寸（用户量的是成品），画面区域另给 image_mm。
-        "size_mm": (size_x + 2.0 * _rim_mm, size_y + 2.0 * _rim_mm),
+        "size_mm": _out_size,
         "image_mm": (size_x, size_y),
         "rim_mm": float(_rim_mm),
         "rim_layers": int(_rim_layers),
@@ -2850,12 +2411,6 @@ def _generate_impl(params, _bm_slot=None):
         "order": list(keys),
         "stack_bands": extra.get("stack_bands", 0),
         "card_band_mm": extra.get("band_mm_card", 0.0),
-        # v1.36.0（R43）：双面卡「连接芯」实际填了几层（0 = 没填）。
-        # 探针/报告读这个值，不再靠"band_mats 中间是不是全白"猜。
-        # v1.37.0（R44）：芯层改成错缝咬合后 core_layers 语义是"参与错缝的层数"，
-        # 另给 interlock（错开几格 / 改动几格）供报告核对。
-        "core_layers": int(extra.get("core_layers", 0) or 0),
-        "interlock": extra.get("interlock") or {},
         "stacker": extra.get("stacker"),
         "stack_grid": extra.get("stack_grid"),
         # v1.31.0（R38）：整块上色的实际生效参数（供探针/报告核对，不用再猜）
@@ -2895,6 +2450,11 @@ def _generate_impl(params, _bm_slot=None):
         } if mode == "postcard" else None),
         "lanyard": lanyard_info,
         "lanyard_note": lanyard_note,
+        # v1.0.23 抠图
+        "matte": (None if _mg is None else {
+            "kept_frac": round(float(_mg.mean()), 4),
+            "grid": [w, h],
+        }),
         "seconds": time.time() - t0,
     }
 
@@ -3209,29 +2769,17 @@ def _make_guide(obj, meta, mat_meta, mode):
 # ---------------------------------------------------------------------------
 # 预览图（把每个像素映射成它的呈现色，生成一张对照图）
 # ---------------------------------------------------------------------------
-def make_preview_image(grid, w, h, order, stack, name="叠色预览",
-                       height_mode="coloraware", brightness_weight=1.0,
-                       invert=False, gamma=1.0,
-                       base_srgb=(1.0, 1.0, 1.0),
-                       palette=None, weight_levels=0.0, merge_below=0.0,
-                       dither_size=CE.DEFAULT_DITHER_SIZE, white_snap=1.01,
-                       card_stacker=None, dither_pattern=None,
-                       max_components=0, dither_block=1,
-                       surface_mixer=None, mosaic_grid=None,
+def make_preview_image(grid, w, h, order=None, stack=None, name="叠色预览",
+                       palette=None, card_stacker=None, mosaic_grid=None,
                        stack_grid=None, stack_mirror=False, stack_below=(),
                        stack_bands=4, white_outer=False):
     """按当前配色估算打印后的呈现色，渲染成一张 sRGB 对照图。
 
-    分区配色走**加色平均**（色板凸包投影），色带叠色走"顶端露出顶层多少"。
-    用户据此判断配色是否合理（这是唯一能"看见"结果的途径）。
-
-    ``weight_levels`` / ``merge_below`` / ``dither_size`` 必须与生成时一致，
-    否则预览与实际不符。
-
-    v1.25.0 新增 ``stack_grid``：给出时**逐像素按真实堆叠序列**走
-    ``CE.stack_present``（与几何里贴顶的 4 片色膜一一对应），预览即实物顶面。
-    这是叠层混色下唯一严格成立的口径 —— 旧路径按 ``present(目标色)`` 算
-    "理想混色"，R30 实测比实物偏好看 7.7 dE（中位）、73.2% 的像素差 >5。
+    预览必须与生成共用同一套呈色口径（否则"预览好看、实物不对"）：
+      * ``stack_grid`` 给出：逐像素按真实堆叠序列走 ``CE.stack_present``
+        （镜像模式走 ``stack_present_mirror``），与几何里贴顶的色膜一一对应；
+      * ``mosaic_grid`` 给出：平整色块板，预览就是被分配的那个耗材色本身；
+      * ``card_stacker`` 给出：叠色卡按配色器的加色平均（网点混色路径）。
     """
     img = bpy.data.images.get(name)
     if img is not None and tuple(img.size) != (w, h):
@@ -3240,27 +2788,11 @@ def make_preview_image(grid, w, h, order, stack, name="叠色预览",
     if img is None:
         img = bpy.data.images.new(name, width=w, height=h, alpha=False)
 
-    # 【必须在这里设色彩空间，不能放到写像素之后】
-    # bpy.data.images.new() 建出来的是 source='GENERATED' 的图像。给这种图像赋
-    # colorspace_settings.name，Blender 会用"生成参数"重建缓冲，把刚写进去的
-    # 像素整片抹掉。实测（tests/t_probe3.py V2）：
-    #     赋值前回读 = [0.902, 0.400, 0.200, 1.0]
-    #     赋值后回读 = [0.000, 0.000, 0.000, 1.0]
-    # 之前无条件赋一次同值 "sRGB"，导致预览图永远是一张纯黑图。
-    # 现在改成：先设（且只在确实不同时才设），再写像素。
     if img.colorspace_settings.name != "sRGB":
         img.colorspace_settings.name = "sRGB"
 
-    # 分区配色逐像素要跑凸包投影，这里建一次投影器贯穿整张图
-    mixer = None
-    if height_mode == "region":
-        mixer = CE.Mixer(order, palette, weight_levels, merge_below, dither_size,
-                         white_snap=white_snap, dither_pattern=dither_pattern,
-                         max_components=max_components,
-                         dither_block=dither_block)
-
     to_lin = C.srgb_to_linear
-    # v1.40.0：叠层混色的预览必须与锚点/顶点色用同一个白点中性化增益
+    # 叠层混色的预览必须与锚点/顶点色用同一个白点中性化增益
     _pgain = CE.white_neutral_gain(order, palette)
     buf = [0.0] * (w * h * 4)
     for row in range(h):
@@ -3269,9 +2801,6 @@ def make_preview_image(grid, w, h, order, stack, name="叠色预览",
         base_i = out_row * w * 4
         for col in range(w):
             if stack_grid is not None:
-                # v1.25.0「预览 = 实物顶面」：真实堆叠序列 + 同一个反射模型。
-                # v1.28.0：叠色浮雕改成双面卡那套镜像 8 层（stack_mirror=True），
-                # 预览必须跟着换呈色模型，否则又变成"预览一套、实物一套"。
                 _seq = stack_grid[row][col] or ()
                 if stack_mirror:
                     r, g, b = CE.stack_present_mirror(
@@ -3281,27 +2810,13 @@ def make_preview_image(grid, w, h, order, stack, name="叠色预览",
                     r, g, b = CE.stack_present(_seq, palette, _pgain,
                                                stack_below)
             elif mosaic_grid is not None:
-                # 平整色块板：预览 = 被分配的那个耗材色本身 —— 这里**没有**呈色
-                # 模型（不做透射积、不做凸包投影、不做抖动），所以这是全插件
-                # 唯一一个"预览 = 实物"严格成立的模式。
                 r, g, b = mosaic_grid[row][col]
-            elif surface_mixer is not None:
-                # R19 表面混色：预览 = 顶面膜色（与切片器/实物同口径）。
-                # 透光模型的 present() 会承诺不透明耗材打不出的棕/绿/深色。
-                k = surface_mixer.pick(gline[col], row, col)
-                r, g, b = (palette or {}).get(k, (1.0, 1.0, 1.0))[:3]
             elif card_stacker is not None:
-                # 色深叠色卡：呈现色 = 滤光锚点权重的加色平均（与抖动一致）
                 r, g, b = card_stacker.present(gline[col])
             else:
-                r, g, b = CE.color_for_pixel(
-                    gline[col], order, stack, mode=height_mode,
-                    brightness_weight=brightness_weight, invert=invert,
-                    gamma=gamma, base_srgb=base_srgb, row=row, col=col,
-                    palette=palette, weight_levels=weight_levels,
-                    merge_below=merge_below, dither_size=dither_size,
-                    mixer=mixer, white_snap=white_snap,
-                    dither_pattern=dither_pattern)
+                raise ValueError(
+                    "make_preview_image 需要 stack_grid / mosaic_grid / "
+                    "card_stacker 之一")
             i = base_i + col * 4
             buf[i] = to_lin(r)
             buf[i + 1] = to_lin(g)
@@ -3310,7 +2825,7 @@ def make_preview_image(grid, w, h, order, stack, name="叠色预览",
     img.pixels.foreach_set(buf)
     img.update()
 
-    # 写入校验：全黑说明缓冲被重建过（见上），此时把原因说清楚而不是静默出黑图
+    # 写入校验：全黑说明缓冲被重建过，此时把原因说清楚而不是静默出黑图
     probe = (img.pixels[0], img.pixels[1], img.pixels[2])
     if (max(probe) <= 1e-6
             and max(CE.clamp(v) for v in (buf[0], buf[1], buf[2])) > 1e-3):

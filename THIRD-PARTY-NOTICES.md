@@ -1,8 +1,8 @@
 # 第三方内容与许可说明
 
-本仓库**主体**（`ColorStackRelief/` 下的 Python 代码、`tests/`、`calib/`、
-`tools/`、`previews/`、`docs/`）由 barry 编写，以 **GPL-3.0-or-later** 发布，
-全文见 [LICENSE](LICENSE)。
+本仓库**主体**（`ColorStackRelief/` 下的 Python 代码、`docs/` 与根目录说明
+文档）由 barry 编写，以 **GPL-3.0-or-later** 发布，全文见 [LICENSE](LICENSE)。
+`tests/`、`calib/`、`tools/`、`previews/` 仅本地开发使用，不随仓库发布。
 
 ## 1. Bambu Studio 工艺预设快照
 
@@ -46,6 +46,6 @@ Bambu Studio 打开时才不会退回默认值。插件只在这份快照上**�
 
 ## 4. 字体
 
-`tests/`、`previews/` 里渲染示意图时调用**系统自带字体**
+渲染 README 示意图时调用**系统自带字体**
 （Windows 的微软雅黑 / 黑体 / 宋体，macOS 的 PingFang，Linux 的 Noto），
 不随仓库分发任何字体文件。

@@ -57,13 +57,12 @@
 """
 
 import math
-from itertools import permutations
 
-from ..constants import (ALL_COLOR_KEYS, BASE_COLORS, BAND_INSET, BRIGHT_DROP,
+from ..constants import (ALL_COLOR_KEYS, BASE_COLORS,
                          BLUE_NOISE32_SIZE, DEFAULT_COLOR_BASIS,
                          DEFAULT_DITHER_PATTERN,
                          DEFAULT_STACK_ORDER, DITHER_MATRIX_BY_SIZE,
-                         DITHER_PATTERNS, FULL_COVER_MM, RELIEF_ANCHOR_ORDER_CAP,
+                         DITHER_PATTERNS,
                          SAT_THRESHOLD, StackPalette, blue_noise_matrix,
                          srgb_to_linear)
 
@@ -94,14 +93,6 @@ def rgb_to_cmyw(rgb):
     """
     r, g, b = (clamp(v) for v in rgb)
     return (min(r, g, b), 1.0 - r, 1.0 - g, 1.0 - b)
-
-
-def color_distance(a, b):
-    """感知加权的 RGB 距离（简单近似，够用于最近色分类）。"""
-    dr = a[0] - b[0]
-    dg = a[1] - b[1]
-    db = a[2] - b[2]
-    return math.sqrt(2.0 * dr * dr + 4.0 * dg * dg + 3.0 * db * db)
 
 
 def mix(a, b, t):
@@ -234,29 +225,6 @@ _HUE_KEYS = ("C", "M", "Y")
 _KEY_RANK = {"C": 0, "M": 1, "Y": 2, "R": 3, "G": 4, "B": 5, "W": 6, "K": 7}
 
 
-def _unroll_angles(colors):
-    """把色序里的彩色按**最短弧**展开成单调序列。
-
-    例：``[C, M, Y]`` -> ``[180, 300, 420]``（顺时针，各跨 120°）
-        ``[C, Y, M]`` -> ``[180,  60, -60]``（逆时针，各跨 120°）
-
-    这一步保证了色序被解释成色轮上一段确定的、长度 240° 的弧 ——
-    正是它决定了这套配色**能还原哪一段色相**。
-    """
-    if not colors:
-        return []
-    angles = [HUE_ANGLE[colors[0]]]
-    for k in colors[1:]:
-        a = HUE_ANGLE[k]
-        prev = angles[-1]
-        while a - prev > 180.0:
-            a -= 360.0
-        while prev - a > 180.0:
-            a += 360.0
-        angles.append(a)
-    return angles
-
-
 def _rgb_hue(rgb):
     """RGB -> 色相角（度, 0..360）。"""
     r, g, b = rgb
@@ -278,58 +246,6 @@ def _saturation(rgb):
     mx = max(rgb)
     mn = min(rgb)
     return 0.0 if mx <= 1e-9 else (mx - mn) / mx
-
-
-def hue_band(rgb, order, sat_threshold=0.15):
-    """像素颜色 → 色序里的连续色带位置 ∈ [0, N-1]。
-
-    【为什么不用 CMY 分量】第一版用 CMY 加权算色相位置，实测把整张风景图
-    渲染成一片品红（93% 的像素挤进同一条色带）。原因：减法分解里"暗"等价于
-    "三色叠加" —— 深绿 (0.22,0.42,0.30) 分解出 c=0.78/m=0.58/y=0.70 三个
-    都高，于是被判成接近品红。**颜色深浅不该被当成色相**。
-
-    正确做法：用 HSV 色相角。把色序里的 C/M/Y 换算成色相角、沿最短弧展开成
-    一条路径，再把像素色相投影到这条路径上；路径之外的色相 clamp 到最近端点。
-    低饱和（白/灰）走白色带。
-    """
-    n = len(order)
-    if n <= 1:
-        return 0.0
-    w_pos = float(order.index("W")) if "W" in order else float(n - 1)
-
-    rgb = tuple(clamp(v) for v in rgb)
-    if _saturation(rgb) < sat_threshold:
-        return w_pos
-
-    colors = [k for k in order if k in _HUE_KEYS]
-    if len(colors) < 2:
-        return w_pos
-
-    angles = _unroll_angles(colors)
-    a0, a1 = angles[0], angles[-1]
-    span = abs(a1 - a0)
-    if span <= 1e-9:
-        return float(order.index(colors[0]))
-
-    hh = _rgb_hue(rgb)
-    rel = (hh - a0) % 360.0 if a1 >= a0 else (a0 - hh) % 360.0
-    t = 1.0 if rel >= span else (rel / span)
-
-    positions = [float(order.index(k)) for k in colors]
-    f = t * (len(positions) - 1)
-    i = int(f)
-    if i >= len(positions) - 1:
-        return positions[-1]
-    frac = f - i
-    return positions[i] + (positions[i + 1] - positions[i]) * frac
-
-
-def hue_position(rgb, order):
-    """归一化到 [0,1] 的色带位置（UI/测试展示用）。"""
-    n = len(order)
-    if n <= 1:
-        return 0.5
-    return clamp(hue_band(rgb, order) / float(n - 1))
 
 
 # ---------------------------------------------------------------------------
@@ -690,7 +606,7 @@ class Mixer(object):
 
     def __init__(self, keys, palette=None, weight_levels=0.0, merge_below=0.0,
                  dither_size=DEFAULT_DITHER_SIZE, white_snap=1.01,
-                 white_key="W", dither_pattern=None, near_k=0,
+                 white_key="W", dither_pattern=None,
                  max_components=0, dither_block=1):
         self.keys = canonical_key_order(keys)
         self.levels = float(weight_levels or 0.0)
@@ -703,9 +619,6 @@ class Mixer(object):
         self.dither_block = max(1, int(dither_block or 1))
         self.white_snap = float(white_snap)
         self.white_key = white_key
-        # R7：大锚点集（n>ANCHOR_NEAR_K 的 grid 档）用「最近 K 预选 + 精确
-        # 投影」；0 = 全量精确投影（4 色板 / 基础 8 锚点 / 双面镜像 36 锚点）。
-        self.near_k = int(near_k or 0)
         pal = resolve_palette(self.keys, palette)
         self.verts = [(k, tuple(pal[k])) for k in self.keys]
         # 顶点只转一次 Lab（投影判据用），逐像素复用 —— 否则每个像素都要
@@ -721,11 +634,7 @@ class Mixer(object):
         got = self._cache.get(ck)
         if got is None:
             tgt = (ck[0] / q, ck[1] / q, ck[2] / q)
-            if self.near_k:
-                raw = mix_weights_near(tgt, self.verts, self.near_k,
-                                       self.white_key)
-            else:
-                raw = mix_weights(tgt, self.verts)
+            raw = mix_weights(tgt, self.verts)
             wk = self.white_key
             snap = (self.white_snap < 1.0
                     and wk in self.keys and len(self.keys) > 1
@@ -810,52 +719,14 @@ def canonical_key_order(keys):
     return sorted(known, key=lambda k: _KEY_RANK[k])
 
 
-def region_coverage(rgb, brightness_weight=1.0, invert=False, gamma=1.0):
+def region_coverage(rgb):
     """像素亮度 → 目标色层厚度比例 ∈ [0,1]。
 
-    叠色的物理是"颜色越深 = 目标色层越厚（越不透白底）"，所以默认用
-    ``1 - 亮度``，与 HueForge 的"暗 = 叠更多层 = 更高"一致；``invert`` 翻转。
-
-    ``brightness_weight`` 控制**厚度动态范围**：1 = 完整明暗层次；
-    越小越接近等厚（明暗差被压平，颜色完全靠抖动表现）。
+    叠色的物理是"颜色越深 = 目标色层越厚（越不透白底）"，所以取 ``1 - 亮度``，
+    与 HueForge 的"暗 = 叠更多层 = 更高"一致。
     """
-    lum = clamp(luminance(rgb))
-    cov = lum if invert else (1.0 - lum)
-    w = clamp(brightness_weight)
-    if w < 1.0:
-        cov = cov * w + 0.5 * (1.0 - w)
-    if gamma != 1.0:
-        g = max(1e-3, float(gamma))
-        cov = cov ** g
-    return clamp(cov)
+    return clamp(1.0 - clamp(luminance(rgb)))
 
-
-def region_plan(rgb, order, row=0, col=0, brightness_weight=1.0,
-                invert=False, gamma=1.0, palette=None,
-                weight_levels=0.0, merge_below=0.0,
-                dither_size=DEFAULT_DITHER_SIZE, mixer=None,
-                white_snap=1.01, dither_pattern=None, dither_block=1):
-    """一次算出该像素的 ``(颜色键, 目标色层厚度比例)``。
-
-    分区配色的唯一入口 —— 生成几何、生成预览、统计诊断都走它，
-    保证"所见即所打"。
-
-    ``mixer`` 给出时复用它（含投影查表缓存）—— 逐像素调用时务必传，否则
-    每个像素都要重建色板与子集表。``palette`` 是可选的实际耗材色覆盖
-    （拓竹套装色），不给就用 ``constants.BASE_COLORS``。
-    """
-    if mixer is None:
-        mixer = Mixer(order, palette, weight_levels, merge_below, dither_size,
-                      white_snap=white_snap, dither_pattern=dither_pattern,
-                      dither_block=dither_block)
-    key = mixer.pick(rgb, row, col)
-    cov = region_coverage(rgb, brightness_weight, invert, gamma)
-    return key, cov
-
-
-# ---------------------------------------------------------------------------
-# 自由配色：挑选用哪几种颜色（没有层序概念）
-# ---------------------------------------------------------------------------
 def hue_stats(grid, bins=36, sat_threshold=SAT_THRESHOLD, sample_limit=8000):
     """图片的色相直方图 + 低饱和占比。供 choose_palette_keys 与 UI 展示使用。
 
@@ -976,87 +847,6 @@ def choose_palette_keys(grid, max_colors=None, allowed=None,
     return out
 
 
-
-def map_height(rgb, order, mode="coloraware", brightness_weight=1.0,
-               invert=False, gamma=1.0):
-    """把单个像素颜色映射成色带区内的相对高度 h ∈ [0,1]。
-
-    mode
-    ----
-    ``region``（默认，推荐）
-        ``h = region_coverage(rgb, ...)``。色相**不再编码进高度**，而是逐像素
-        独立选材质；高度只表示"目标色层要多厚"。中间色相靠 XY 平面的有序
-        抖动还原。还原度最高，代价是同层可能要多次换色。
-    ``coloraware``
-        ``t = hb + 1 - BAND_INSET - (1-lum) * BRIGHT_DROP * weight``，
-        ``h = t / N``。色相选带、亮度定带内厚度。四条锚点色都落回自己的带。
-        同一 Z 高度必然同材质 —— 换色次数最少，但色相只有 4 档。
-    ``luminance``
-        ``h = brightness``。经典 HueForge 灰度模式，只看明暗。
-
-    【v1.3 删除了 ``hybrid``（混合过渡）】它的公式是
-    ``h = hue_position * (1-w) + brightness * w``，默认 ``w = 1`` 时退化成
-    ``h = brightness``，与 ``luminance`` 逐像素完全一致；把 w 扫到 0 色相偏差
-    反而从 32.4° 涨到 60.2°，在任何滑块位置都不优于纯亮度。证据见
-    ``tests/t_probe_modes.py``。
-    """
-    n = max(1, len(order))
-    lum = luminance(rgb)
-    if invert:
-        lum = 1.0 - lum
-    lum = clamp(lum)
-
-    if mode == "region":
-        # 注意：region_coverage 内部已经应用过 gamma，这里不能再应用一次，
-        # 否则 gamma=2 会变成 4 次方（实测对比度会过冲）。
-        return clamp(region_coverage(rgb, brightness_weight, invert, gamma))
-    if mode == "luminance":
-        h = lum
-    else:  # coloraware：色相选带、亮度定带内厚度
-        # 【为什么基准档位是 hb + 1 而不是 hb】
-        # color_at_height 的呈现模型是"落在色带 k 内、露出比例 u 时显示
-        # mix(c_{k-1}, c_k, u)"——即**混合发生在上面那条带的内部**。
-        # 于是"显示纯色 c_k"对应 u=1、z=z_hi(带 k)，也就是色带边界；
-        # 而 hue_band 把纯色放在整数 k 上。两者相差整整一条带：
-        #     hb = k     → t = k+1     → 带 k 顶端          → 纯色 c_k        ✓
-        #     hb = k + f → t = k+1+f   → 带 k+1 内露出 f    → c_k 与 c_{k+1} 混合 f ✓
-        # 早先写成 t = hb + lum，等于把亮度也当成"额外档位"，于是绿
-        # (144°, hb≈1.30) 被压进青带、草地打印成蓝紫 —— 这是上一版整片偏色的根因。
-        hb = hue_band(rgb, order)
-        w = clamp(brightness_weight)
-        t = (hb + 1.0 - BAND_INSET
-             - (1.0 - lum) * BRIGHT_DROP * w)
-        h = t / float(n)
-
-    h = clamp(h)
-    if gamma != 1.0:
-        g = max(1e-3, float(gamma))
-        h = h ** g
-    return clamp(h)
-
-
-def height_to_layer_index(h, stack):
-    """给定 h ∈ [0,1]，返回它落在色带列表中的下标。"""
-    if not stack:
-        return 0
-    z_lo = stack[0].z_lo
-    z_span = stack[-1].z_hi - z_lo
-    if z_span <= 0:
-        return 0
-    z = z_lo + clamp(h) * z_span
-    for layer in stack:
-        if z < layer.z_hi:
-            return layer.index
-    return stack[-1].index
-
-
-def h_to_z(h, base_layer, stack):
-    """h ∈ [0,1] -> 绝对 Z 坐标（mm）。"""
-    z_lo = stack[0].z_lo
-    z_span = stack[-1].z_hi - z_lo
-    return z_lo + clamp(h) * z_span
-
-
 # ---------------------------------------------------------------------------
 # 叠色呈现色预测（用于预览图）
 # ---------------------------------------------------------------------------
@@ -1071,83 +861,6 @@ def h_to_z(h, base_layer, stack):
 #   u 大 → 顶层够厚，完全被本层颜色主导
 # 于是呈现色就是 [下层色, 本层色] 之间按 u 的插值。既简单又符合直觉，
 # 且天然给出"带内连续渐变"——这正是叠色能表现连续色域的原因。
-def color_at_height(z, stack, base_srgb=(1.0, 1.0, 1.0)):
-    """给定绝对高度 z，返回从正上方看大致呈现的颜色（sRGB）。"""
-    if not stack:
-        return tuple(base_srgb)
-    for k, layer in enumerate(stack):
-        if z < layer.z_hi - 1e-9:
-            u = (z - layer.z_lo) / max(layer.thickness, 1e-9)
-            below = stack[k - 1].srgb if k > 0 else tuple(base_srgb)
-            return mix(below, layer.srgb, clamp(u))
-    return tuple(stack[-1].srgb)
-
-
-def region_present_color(rgb, order, stack, brightness_weight=1.0,
-                         invert=False, gamma=1.0, base_srgb=(1.0, 1.0, 1.0),
-                         row=0, col=0, palette=None,
-                         weight_levels=0.0, merge_below=0.0,
-                         dither_size=DEFAULT_DITHER_SIZE, mixer=None,
-                         white_snap=1.01, dither_pattern=None):
-    """分区配色的呈现色估算：**四色的加色平均**，再按目标层厚度往白底方向回混。
-
-    【为什么是加色平均】抖动把相邻像素分别刷成不同线材，眼睛从远处看是把它们
-    的光**相加**平均，所以呈现色就是权重加色平均 —— 也正是凸包投影点。这个
-    口径与生成时"权重 → 抖动分配"严格对应，做到"所见即所打"。
-
-    【另一层回混：白底透出】目标色层越薄，下面的白色基座越容易透出来，所以再
-    按 ``cov`` 往 ``base_srgb`` 方向回混一次。
-
-    【为什么与共用底带无关】底带只改变**侧壁**在下方那一截的颜色；从正上方
-    看到的是柱子的顶面，仍是像素自己的颜色。所以预览（正上方视角）不需要
-    为底带做任何修正 —— 这也是"减换色而不牺牲顶面还原"的根据。
-    """
-    if palette is None:
-        palette = {}
-        for l in (stack or ()):
-            palette.setdefault(l.key, l.srgb)
-    if mixer is None:
-        mixer = Mixer(order, palette, weight_levels, merge_below, dither_size,
-                      white_snap=white_snap, dither_pattern=dither_pattern)
-    present = mixer.present(rgb)
-    cov = region_coverage(rgb, brightness_weight, invert, gamma)
-    relief_mm = (stack[-1].z_hi - stack[0].z_lo) if stack else 0.0
-    u = clamp(cov * relief_mm / FULL_COVER_MM)
-    return mix(tuple(base_srgb), present, u)
-
-
-def color_for_pixel(rgb, order, stack, mode="coloraware",
-                    brightness_weight=1.0, invert=False, gamma=1.0,
-                    base_srgb=(1.0, 1.0, 1.0), row=0, col=0,
-                    palette=None, weight_levels=0.0, merge_below=0.0,
-                    dither_size=DEFAULT_DITHER_SIZE, mixer=None,
-                    white_snap=1.01, dither_pattern=None):
-    """像素颜色 → 它打印出来的呈现色（sRGB）。预览图就是逐像素调它。"""
-    if mode == "region":
-        return region_present_color(
-            rgb, order, stack, brightness_weight=brightness_weight,
-            invert=invert, gamma=gamma, base_srgb=base_srgb, row=row, col=col,
-            palette=palette, weight_levels=weight_levels,
-            merge_below=merge_below, dither_size=dither_size, mixer=mixer,
-            white_snap=white_snap, dither_pattern=dither_pattern)
-    h = map_height(rgb, order, mode=mode, brightness_weight=brightness_weight,
-                   invert=invert, gamma=gamma)
-    z = h_to_z(h, None, stack)
-    return color_at_height(z, stack, base_srgb)
-
-
-def layer_swatch_colors(stack, base_srgb=(1.0, 1.0, 1.0)):
-    """每条色带中点处的呈现色，供 UI 色板显示。"""
-    out = []
-    for layer in stack:
-        z = layer.z_hi - layer.thickness * 0.5
-        out.append(color_at_height(z, stack, base_srgb))
-    return out
-
-
-def linear_to_srgb_tuple(rgb):
-    from ..constants import linear_to_srgb
-    return tuple(clamp(linear_to_srgb(clamp(v))) for v in rgb)
 
 
 # ---------------------------------------------------------------------------
@@ -2010,14 +1723,6 @@ def white_neutral_gain(keys, palette=None):
     return gain
 
 
-def apply_white_gain(srgb, gain):
-    """把保亮度中性化增益作用到一个 sRGB 呈现色上（线性光域相乘）。"""
-    if gain == (1.0, 1.0, 1.0):
-        return tuple(srgb)
-    return tuple(min(1.0, _lin_to_srgb_c(min(1.0, _srgb_to_lin_c(srgb[i]) * gain[i])))
-                 for i in range(3))
-
-
 # 全序锚点缓存：键 = (色键, 色板, 层数, 白点增益)。面板每次重画都会重建
 # matcher，没有这层缓存就是每次 4096~46656 次模型计算。
 _ORDERED_ANCHOR_CACHE = {}
@@ -2267,7 +1972,7 @@ def _prune_anchors(anchors, cap, keys=None):
 
 
 def stack_anchors(keys, palette=None, max_depth=4, base_key="W",
-                  allow_repeat=False, order_perm=False, below=(),
+                  allow_repeat=False, below=(),
                   base_first=False, pad_to=0):
     """滤光叠色的**锚点集**：每个锚点 = 一种堆叠方案 + 它的呈现色。
 
@@ -2285,18 +1990,7 @@ def stack_anchors(keys, palette=None, max_depth=4, base_key="W",
     ⚠ **必须到 d=4 才进入正收益**：d=3（20 锚点）在色域网格上看着好（−16%），
     真实照片块级中位反而退化 +7%（凸包形状被浅锚点拉偏）。
 
-    ``order_perm=True`` 走**层序搜索**（v1.8.1，仅多集路径）：``stack_present``
-    是有序模型（顶层权重 1，向内 ×λ），同一多集的不同排列呈现色不同 ——
-    C 在顶的 C+M = 蓝灰 (0.40,0.48,0.54)，M 在顶 = 紫红 (0.54,0.35,0.49)。
-    旧实现固定 canonical 色轮序，这个自由度被扔掉了。开启后每个多集枚举全部
-    排列为候选，再播种远点采样裁到 ``C.RELIEF_ANCHOR_ORDER_CAP``（35 个旧锚点
-    全保 = 新凸包 ⊇ 旧凸包，任何目标色投影距离单调不增，零退化的恒真式保证）。
-    实测（``tests/out/_exp_order_search.py``）：真实照片块级中位 ΔE 6.94 → 5.60
-    （−19%），改善超 JND 的块 50/336、退化 0。
-    ⚠ 只在 ``allow_repeat`` 时生效（子集模型每色最多一片，排列自由度很小）。
-
-    返回 [(stack_tuple, present_srgb), ...]，顺序固定：按层数升序、再按键序
-    （层序搜索开启时，裁剪新增段为远点序——同样确定）。
+    返回 [(stack_tuple, present_srgb), ...]，顺序固定：按层数升序、再按键序。
 
     ``base_first``（v1.0.5）：把基底色（白）也放进可叠层，并排在**外侧**。
     单面叠色卡用它 —— 白膜盖在彩膜外面会把颜色**冲淡**，这正是照片里肤色、
@@ -2325,7 +2019,6 @@ def stack_anchors(keys, palette=None, max_depth=4, base_key="W",
     # 凸包投影结果等价，还顺带让该像素少打一层。
     seen = set()
     anchors = []
-    extra_pool = []  # 层序搜索的候选（排列锚点），不直接进结果
     # 层数上限：子集模型下超过「彩色数」只会重复既有组合（每色最多一片）；
     # 多集模型下同色可重复，层数不再受颜色数限制，上限直接取 max_depth。
     cap = (max(1, int(max_depth)) if allow_repeat
@@ -2335,143 +2028,24 @@ def stack_anchors(keys, palette=None, max_depth=4, base_key="W",
             _multisets_idx(layers, size) if allow_repeat
             else _subsets_idx(layers, size))
         for combo in combos:
-            st0 = tuple(layers[i] for i in combo) if size else ()
-            # 层序搜索（v1.8.1）：同一多集的不同排列是不同的呈现色
-            # （stack_present 有序，顶层权重 1）。canonical 序先到先得
-            # （保持旧行为逐位等价），其余排列进候选池，由远点采样补入。
-            perms = ([st0]
-                     if (not order_perm or not allow_repeat or not size)
-                     else sorted(set(permutations(st0))))
-            for pi, perm in enumerate(perms):
-                st = tuple(perm)
-                # 空堆叠 = 只看到底板。生产配置基底恒白（RELIEF_SUBSTRATE_KEY
-                # 断言）：v1.20.0 起与反射模型同口径 = 垫白到 4 层（呈色 =
-                # 色板 WWWW 格 (211,218,223)），与打印几何（expand 恒垫白到
-                # bands）一致，basic 8 锚点呈现色也重新落回 grid 64/256 值域
-                # （超集链恢复）。非白基底（非生产配置、仅历史探针使用）保持
-                # v1.4.4 旧语义 = 直视底板色。
-                _st = st
-                if _pad and len(_st) < _pad:
-                    # 补齐的白**并进锚点的堆叠本身**（不是只用于算色）：几何
-                    # 侧 ``expand_single_stack`` 也是这样补到 bands 的。两边
-                    # 都拿到同一个 8 层序列，预览/顶点色/实物才逐层一致。
-                    _st = _st + (base_key,) * (_pad - len(_st))
-                if base_key == "W":
-                    present = stack_present(_st, flt, gain, below)
-                else:
-                    present = (flt.get(base_key, (1.0, 1.0, 1.0)) if not st
-                               else stack_present(_st, flt, gain, below))
-                key = tuple(round(v, 6) for v in present)
-                if key in seen:
-                    continue
-                seen.add(key)
-                if pi == 0:
-                    anchors.append((_st, present))
-                else:
-                    extra_pool.append((_st, present))
-    if extra_pool:
-        # 播种远点裁剪：35 个 canonical 锚点**全保**（凸包 ⊇ 旧凸包 = 零退化
-        # 的恒真式保证），再按最远点补排列锚点至 cap。
-        anchors = _prune_seeded(anchors, extra_pool,
-                                RELIEF_ANCHOR_ORDER_CAP)
+            st = tuple(layers[i] for i in combo) if size else ()
+            _st = st
+            if _pad and len(_st) < _pad:
+                # 补齐的白**并进锚点的堆叠本身**（不是只用于算色）：几何侧
+                # ``expand_single_stack`` 也是这样补到 bands 的。两边都拿到
+                # 同一个 8 层序列，预览/顶点色/实物才逐层一致。
+                _st = _st + (base_key,) * (_pad - len(_st))
+            if base_key == "W":
+                present = stack_present(_st, flt, gain, below)
+            else:
+                present = (flt.get(base_key, (1.0, 1.0, 1.0)) if not st
+                           else stack_present(_st, flt, gain, below))
+            key = tuple(round(v, 6) for v in present)
+            if key in seen:
+                continue
+            seen.add(key)
+            anchors.append((_st, present))
     return anchors
-
-
-def _prune_seeded(anchors, pool, cap):
-    """播种远点采样：``anchors`` 全部保留，从 ``pool`` 补到 ``cap`` 个。
-
-    与 ``_prune_anchors``（镜像路径）同一最远点策略，区别是种子 = 全部旧
-    锚点而非前 4 个 —— 保证新锚点集是旧集的**超集**，凸包单调扩张。
-    确定性：pool 顺序固定（枚举序），每轮取"离已选集最远"者，平局取先到。
-    """
-    if len(anchors) >= cap or not pool:
-        return anchors
-
-    def _d2(a, b):
-        return ((a[1][0] - b[1][0]) ** 2 + (a[1][1] - b[1][1]) ** 2 +
-                (a[1][2] - b[1][2]) ** 2)
-
-    chosen = list(anchors)
-    while len(chosen) < cap and pool:
-        best_i, best_d = None, -1.0
-        for i in range(len(pool)):
-            dd = min(_d2(pool[i], c) for c in chosen)
-            if dd > best_d:
-                best_d, best_i = dd, i
-        if best_i is None:
-            break
-        chosen.append(pool.pop(best_i))
-    return chosen
-
-
-def grid_anchors(keys, palette=None, depth=3):
-    """R7 定长网格锚点集：depth 层、每层 ∈ 全部四键（含白），外→内。
-
-    与 ``stack_anchors``（子集/多集枚举 + 远点裁剪）的本质区别：**定长全
-    枚举、不裁剪**。白滤光片恒等（t_W=(1,1,1)），所以：
-      * 尾部垫白不改变颜色 ⇒ 任意 ≤depth 层的真实堆叠都被定长表达覆盖
-        （如 (C,M) ≡ (C,M,W)）；非尾部的白片占深度槽、压深下层权重
-        （λ=0.5 模型），这就是"同一色相的浅档"来源；
-      * depth=3：白基底固定，第 1~3 层自由 ⇒ 4³=64 种堆叠（R7-① 白底叠色）；
-      * depth=4：第 4 层（最内层=基底位）也放开 ⇒ 4⁴=256 种堆叠
-        （R7-② 自由底），实测完全覆盖 v1.9.0 的 35/45 锚点集（0 缺失）。
-    呈现色按 6 位小数去重（实测 64/256 全部互异、无一重合）；白锚点
-    （全白堆叠）固定排在第 0 位 —— ``CardStacker.white_anchor`` 依赖该约定。
-    返回 [(stack_tuple, present_srgb), ...]，顺序确定（product 序，白优先）。
-    """
-    if palette:
-        flt = clone_palette(palette)
-    else:
-        flt = dict((k, tuple(BASE_COLORS[k]["srgb"])) for k in BASE_COLORS)
-    ks = list(canonical_key_order(keys))
-    depth = max(1, int(depth))
-    gain = white_neutral_gain(keys, flt)   # v1.40.0 白点中性化（CMYK 恒为 1）
-    from itertools import product
-    seen = set()
-    anchors = []
-    white = tuple(ks[-1]) * depth      # canonical 序白在最后 ⇒ 全白元组
-    for tup in product(ks, repeat=depth):
-        present = stack_present(list(tup), flt, gain)
-        key = tuple(round(v, 6) for v in present)
-        if key in seen:
-            continue
-        seen.add(key)
-        anchors.append((tup, present))
-    # 白锚点提到第 0 位（其余保持 product 序 —— 确定性不变）
-    anchors.sort(key=lambda a: 0 if a[0] == white else 1)
-    return anchors
-
-
-def mix_weights_near(target, verts, k, white_key=None):
-    """大锚点集的**有界精确投影**：最近 K 预选 + 子集穷举。
-
-    精确投影 ``mix_weights`` 要枚举 C(n,≤4) 个子集，n=256 时约 1.75 亿个、
-    不可行。这里先按「到目标色的 sRGB 平方距离」取最近 K 个锚点（平局按
-    锚点序号，确定性），白锚点强制入选（近白吸附与提亮混合都靠它），再在
-    这 ≤K+1 个顶点上做与 ``mix_weights`` **完全相同**的精确投影。
-    锚点集全量参与预选 —— 没有任何一个锚点被事前裁掉，谁离目标近谁上，
-    与 v1.8.1 的远点裁剪（事前把集合砍到 45）有本质区别。
-    k <= 0 或 k >= n 时等价于全量精确投影。实测（``tests/out/
-    _exp_anchor_grid.txt``）：K=32 与 K=64 在照片块上中位 ΔE 差 <0.01，
-    是耗时/质量膝点（常数 ``C.ANCHOR_NEAR_K``）。
-    """
-    n = len(verts)
-    if k <= 0 or n <= k:
-        return mix_weights(target, verts)
-    t = (clamp(target[0]), clamp(target[1]), clamp(target[2]))
-    order = sorted(range(n), key=lambda i: (_dist2(t, verts[i][1]), i))
-    chosen = list(order[:k])
-    if white_key is not None:
-        for i in range(n):
-            if verts[i][0] == white_key and i not in chosen:
-                chosen.append(i)
-                break
-    sub = [verts[i] for i in chosen]
-    rw = mix_weights(t, sub)
-    out = [0.0] * n
-    for i, w in zip(chosen, rw):
-        out[i] = w
-    return out
 
 
 def _subsets_idx(items, size):
@@ -2515,10 +2089,8 @@ class CardStacker(object):
     def __init__(self, keys, palette=None, max_depth=4, base_key="W",
                  weight_levels=0.0, merge_below=0.0, dither_size=8,
                  white_snap=1.01, mirror=False, dither_pattern=None,
-                 allow_repeat=False, order_perm=False,
-                 grid_depth=None, near_k=0, max_components=0,
-                 dither_block=1, below=(), white_outer=False,
-                 anchor_cap=None):
+                 max_components=0, dither_block=1, below=(),
+                 white_outer=False, anchor_cap=None):
         # v1.0.6：``white_outer`` 只在镜像链路有意义 —— 白必须能排到彩膜
         # 外侧才能把颜色冲淡（见 mirror_anchors 的注释）。
         self.white_outer = bool(white_outer) and bool(mirror)
@@ -2527,14 +2099,9 @@ class CardStacker(object):
                                      bands=max_depth,
                                      white_outer=self.white_outer,
                                      cap=anchor_cap)
-        elif grid_depth:
-            # R7 定长网格档（扩增 64 / 柱内混色 256）：定长全枚举、不裁剪
-            anchors = grid_anchors(keys, palette, grid_depth)
         else:
             anchors = stack_anchors(keys, palette, max_depth, base_key,
-                                    allow_repeat=allow_repeat,
-                                    order_perm=order_perm, below=below)
-        self.allow_repeat = bool(allow_repeat) and not mirror
+                                    below=below)
         self.base_key = base_key if base_key in canonical_key_order(keys) else "W"
         self.mirror = bool(mirror)
         self.stacks = [st for st, _ in anchors]
@@ -2551,7 +2118,6 @@ class CardStacker(object):
         m.dither_block = max(1, int(dither_block or 1))
         m.white_snap = float(white_snap)
         m.white_key = self.white_anchor
-        m.near_k = int(near_k or 0)
         # R8：像素档的"每像素 1 种堆叠"走同一 cap_components 机制
         m.max_components = int(max_components or 0)
         m.verts = [(k, present[k]) for k in akeys]

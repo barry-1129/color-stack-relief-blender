@@ -89,12 +89,73 @@ def ensure_image(image, reload=False):
     return image
 
 
+def _source_array(image):
+    """整图原始缓冲：``(h, w, ch)`` float32，**row 0 = 图像顶部**。
+
+    Blender 的 ``pixels`` 第 0 行在最下方，这里翻好再交出去 —— 所有下游
+    （降采样、去边框、诊断脚本）共用同一个朝向，不会出现"检测在上边、
+    却裁了下边"这种镜像错位。
+    """
+    image = ensure_image(image)
+    if _np is None:
+        raise RuntimeError("本插件需要 numpy（Blender 自带），当前环境缺失")
+    src_w, src_h = int(image.size[0]), int(image.size[1])
+    ch = int(image.channels)
+    buf = _np.empty(src_w * src_h * ch, dtype=_np.float32)
+    image.pixels.foreach_get(buf)
+    return buf.reshape(src_h, src_w, ch)[::-1, :, :]
+
+
+def _to_rgb(arr, image, to_srgb, bg_color):
+    """缓冲 → sRGB ``(h, w, 3)``：颜色空间修正 + alpha 合到背景。"""
+    rgb = arr[:, :, 0:3].astype(_np.float32)
+    if to_srgb and needs_lin_to_srgb(image):
+        rgb = _lin_to_srgb_array(rgb)
+    rgb = _np.clip(rgb, 0.0, 1.0)
+    if int(arr.shape[2]) >= 4:
+        alpha = _np.clip(arr[:, :, 3:4].astype(_np.float32), 0.0, 1.0)
+        if float(alpha.min()) < 0.999:
+            bg = _np.array(bg_color, dtype=_np.float32).reshape(1, 1, 3)
+            rgb = rgb * alpha + bg * (1.0 - alpha)
+    return rgb
+
+
+def read_source_rgb(image, to_srgb=True, bg_color=(1.0, 1.0, 1.0)):
+    """整图读成 sRGB ``(h, w, 3)`` 数组（row 0 = 顶部）。
+
+    与 :func:`read_image_grid` 共用 ``_source_array`` + ``_to_rgb``，
+    口径完全一致 —— 去边框是在**这张整图**上找边带的，如果它和真正采样用的
+    颜色不是同一份数据，检测结果就会与用户看到的漂移
+    （v1.12 的教训：预处理只有预览消费、模型没消费）。
+    """
+    return _to_rgb(_source_array(image), image, to_srgb, bg_color)
+
+
+def effective_size(image, crop=None):
+    """裁切后的有效像素尺寸 ``(w, h)``（无裁切时就是原尺寸）。
+
+    生成链路的格数与长宽比必须按**裁后**尺寸算，否则裁掉一圈白边后，
+    画面会被横向拉宽填满原来的格数（模型变形）。
+    """
+    image = ensure_image(image)
+    w, h = int(image.size[0]), int(image.size[1])
+    if crop is None:
+        return w, h
+    from . import autocrop as _AC
+    return _AC.crop_size(w, h, crop)
+
+
 def read_image_grid(image, out_w, out_h, to_srgb=True, bg_color=(1.0, 1.0, 1.0),
-                    sampling="area"):
+                    sampling="area", crop=None):
     """把 bpy Image 降采样成 ``out_h`` 行 × ``out_w`` 列 的 sRGB 网格。
 
     返回 ``(grid, out_w, out_h)``，其中 ``grid[row][col] = (r, g, b)``，
     均为 sRGB ``0..1``；**row 0 对应图像顶部**（即常规看图顺序）。
+
+    ``crop``（v1.0.20 照片去边框）：``(left, right, top, bottom)`` 四个**比例**
+    （0..1，相对原图），在降采样**之前**先把源像素裁掉。用比例而不是像素，
+    是因为同一份参数要在不同分辨率档、不同原图尺寸下保持含义一致；
+    裁后长宽比会变，调用方必须用 :func:`effective_size` 重算格数。
 
     ``to_srgb``：是否允许把 scene-linear 像素转回 sRGB（默认 True）。
     **v1.47.0 起只按图像类型自动判定**：8-bit byte 图的 pixels 本来就是
@@ -118,29 +179,14 @@ def read_image_grid(image, out_w, out_h, to_srgb=True, bg_color=(1.0, 1.0, 1.0),
       摩尔纹和锯齿会直接变成一根根错色的柱子。
     """
     image = ensure_image(image)
-    src_w, src_h = int(image.size[0]), int(image.size[1])
-    ch = int(image.channels)
 
-    if _np is None:
-        raise RuntimeError("本插件需要 numpy（Blender 自带），当前环境缺失")
+    arr = _source_array(image)
+    rgb = _to_rgb(arr, image, to_srgb, bg_color)
+    del arr
 
-    buf = _np.empty(src_w * src_h * ch, dtype=_np.float32)
-    image.pixels.foreach_get(buf)
-    arr = buf.reshape(src_h, src_w, ch)
-    # Blender 像素第 0 行在最下方，翻转成"顶部优先"
-    arr = arr[::-1, :, :]
-
-    rgb = arr[:, :, 0:3].astype(_np.float32)
-    if to_srgb and needs_lin_to_srgb(image):
-        rgb = _lin_to_srgb_array(rgb)
-    rgb = _np.clip(rgb, 0.0, 1.0)
-
-    # alpha 合成到背景
-    if ch >= 4:
-        alpha = _np.clip(arr[:, :, 3:4].astype(_np.float32), 0.0, 1.0)
-        if float(alpha.min()) < 0.999:
-            bg = _np.array(bg_color, dtype=_np.float32).reshape(1, 1, 3)
-            rgb = rgb * alpha + bg * (1.0 - alpha)
+    if crop:
+        from . import autocrop as _AC
+        rgb = _AC.apply_crop(rgb, crop)
 
     if sampling == "nearest":
         grid_arr = _resize_nearest(rgb, out_h, out_w)
@@ -248,3 +294,70 @@ def load_image_from_path(path, name=None):
     if name and img.name != name:
         img.name = name
     return img
+
+
+# ---------------------------------------------------------------------------
+# 写出图片（v1.0.21：去边框的裁后预览图）
+# ---------------------------------------------------------------------------
+def write_rgb_image(rgb, name):
+    """把 sRGB 数组 ``(h, w, 3)``（0..1，row 0 = 顶部）写成 bpy Image。
+
+    同名旧图会先被移除再重建（尺寸可能变了）—— 调用方若在 props 里还持有
+    旧图引用，必须先置 None 再调，否则引用悬空。返回新的 Image（sRGB 字节图）。
+    像素写入口径与 :func:`_source_array` 对称：数组 row 0 是顶部，
+    写回 ``Image.pixels`` 前要翻成 Blender 的自底向上。
+    """
+    import bpy
+    if _np is None:
+        raise RuntimeError("需要 numpy（Blender 自带），当前环境缺失")
+    a = _np.asarray(rgb, dtype=_np.float32)
+    if a.ndim != 3 or a.shape[2] < 3:
+        raise ValueError("write_rgb_image 需要 (h, w, 3) 数组")
+    h, w = int(a.shape[0]), int(a.shape[1])
+    if h <= 0 or w <= 0:
+        raise ValueError("预览图没有有效尺寸")
+    old = bpy.data.images.get(name)
+    if old is not None:
+        try:
+            bpy.data.images.remove(old)
+        except Exception:
+            pass
+    img = bpy.data.images.new(name, width=w, height=h, alpha=False,
+                              float_buffer=False)
+    try:
+        img.colorspace_settings.name = "sRGB"
+    except Exception:
+        pass
+    buf = _np.ones((h, w, 4), dtype=_np.float32)
+    buf[:, :, :3] = _np.clip(a[:, :, :3], 0.0, 1.0)[::-1, :, :]
+    img.pixels.foreach_set(buf.ravel())
+    img.update()
+    return img
+
+
+def update_rgb_image(img, rgb):
+    """原地刷新一张已存在的 bpy Image 像素（v1.0.23：抠图画笔模态里用）。
+
+    与 :func:`write_rgb_image` 不同：**不删除重建**图像数据块 —— 图像编辑器
+    正拿着这个引用，重建会让引用悬空、画面黑掉。尺寸不一致时返回 False。
+    返回 True 表示已写入并 ``update()``。
+    """
+    if _np is None:
+        raise RuntimeError("需要 numpy（Blender 自带），当前环境缺失")
+    if img is None:
+        return False
+    a = _np.asarray(rgb, dtype=_np.float32)
+    if a.ndim != 3 or a.shape[2] < 3:
+        raise ValueError("update_rgb_image 需要 (h, w, 3) 数组")
+    h, w = int(a.shape[0]), int(a.shape[1])
+    try:
+        iw, ih = int(img.size[0]), int(img.size[1])
+    except Exception:  # noqa: BLE001
+        return False
+    if iw != w or ih != h:
+        return False
+    buf = _np.ones((h, w, 4), dtype=_np.float32)
+    buf[:, :, :3] = _np.clip(a[:, :, :3], 0.0, 1.0)[::-1, :, :]
+    img.pixels.foreach_set(buf.ravel())
+    img.update()
+    return True

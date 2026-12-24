@@ -108,10 +108,98 @@ def _fmt(v):
     return s or "0"
 
 
+class _XmlEmitter(object):
+    """把 XML 片段攒成 ~256 KB 的块再交给 ``sink``。
+
+    【v1.0.18 · 导出失败根因】原实现先把上千万个小字符串放进 list、再
+    ``"".join`` 成一个大字符串，``zipfile.writestr`` 又会 UTF-8 编码出一份
+    同样大的 bytes —— 峰值约为 XML 体积的 3~4 倍。实测 392 万三角面光
+    Python 侧就到 2.69 GB；用户机器 15.7 GB 总内存、生成完模型后只剩
+    4.5 GB，导出时直接 MemoryError。而 ``str(MemoryError())`` 是空串，
+    ``_fail`` 里 ``"%s" % exc`` 拼出空消息，界面上就只剩「导出失败」四个字
+    和一个只有 ``[Content_Types].xml`` + ``_rels/.rels`` 的 615 字节空壳
+    3MF（2026-11-24 用户反馈）。
+
+    ``sink=None`` 时只在内存里攒着（给需要整串的测试/校验用）；
+    给了 sink 就按块写出，峰值降到块大小。
+    """
+
+    def __init__(self, sink=None, chunk=1 << 18):
+        self.sink = sink
+        self.chunk = chunk
+        self.parts = []
+        self.n = 0
+        self.total = 0
+
+    def __call__(self, text):
+        self.parts.append(text)
+        self.n += len(text)
+        self.total += len(text)
+        if self.sink is not None and self.n >= self.chunk:
+            self.sink("".join(self.parts))
+            self.parts = []
+            self.n = 0
+
+    def flush(self):
+        if self.parts:
+            data = "".join(self.parts)
+            self.parts = []
+            self.n = 0
+            if self.sink is not None:
+                self.sink(data)
+
+    def getvalue(self):
+        self.flush()
+        return "".join(self.parts)
+
+
 def build_3mf_model_xml(verts, tris, tri_mats, materials,
                         title="叠色浮雕", split_by_material=True,
                         extra_parts=None):
-    """生成 ``3D/3dmodel.model`` 的 XML。
+    """返回 ``(xml 字符串, obj_ids, build_item)`` —— 内存里留整串。
+
+    导出走 :func:`write_3mf_model_xml`（流式），这个函数留给需要整串来
+    做断言 / 解析的探针，两者共用同一份发射逻辑，输出必然一致。
+    """
+    em = _XmlEmitter()
+    obj_ids, build_item = _emit_model_xml(
+        em, verts, tris, tri_mats, materials, title=title,
+        split_by_material=split_by_material, extra_parts=extra_parts)
+    return em.getvalue(), obj_ids, build_item
+
+
+def write_3mf_model_xml(fp, verts, tris, tri_mats, materials,
+                        title="叠色浮雕", split_by_material=True,
+                        extra_parts=None):
+    """把 ``3D/3dmodel.model`` 流式写进 ``fp``，返回 (obj_ids, build_item)。
+
+    ``fp`` 可以是二进制（``zipfile`` 的成员句柄）或文本流：第一次写入时
+    用 TypeError 探明，之后一直按同一模式写，不再逐块试错。
+    """
+    state = {"binary": None}
+
+    def put(chunk):
+        if state["binary"] is None:
+            try:
+                fp.write(chunk)
+                state["binary"] = False
+                return
+            except TypeError:
+                state["binary"] = True
+        fp.write(chunk.encode("utf-8") if state["binary"] else chunk)
+
+    em = _XmlEmitter(sink=put)
+    obj_ids, build_item = _emit_model_xml(
+        em, verts, tris, tri_mats, materials, title=title,
+        split_by_material=split_by_material, extra_parts=extra_parts)
+    em.flush()
+    return obj_ids, build_item
+
+
+def _emit_model_xml(emit, verts, tris, tri_mats, materials,
+                    title="叠色浮雕", split_by_material=True,
+                    extra_parts=None):
+    """把 ``3D/3dmodel.model`` 的 XML 逐块交给 ``emit``，返回 (obj_ids, build_item)。
 
     materials : list[dict]
         每项 ``{"key","name","srgb"}``，下标即材质索引。
@@ -128,10 +216,6 @@ def build_3mf_model_xml(verts, tris, tri_mats, materials,
     """
     n_mat = max(1, len(materials))
     extra_parts = list(extra_parts or [])
-    v_lines = []
-    for (x, y, z) in verts:
-        v_lines.append('<vertex x="%s" y="%s" z="%s"/>' % (_fmt(x), _fmt(y), _fmt(z)))
-    v_block = "".join(v_lines)
 
     # 居中变换（Issue 1 根因修复）：模型几何已被 mesh_builder.center_and_ground
     # 居中到 XY 原点、Z 从 0 起；但 Bambu 板材原点在「角」，A1(256) 中心 =
@@ -150,21 +234,20 @@ def build_3mf_model_xml(verts, tris, tri_mats, materials,
     # 三角形按材质预分组（两种模式都要用）
     by_mat = group_by_material(verts, tris, tri_mats, n_mat)
 
-    parts = []
-    parts.append(
+    emit(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<model unit="%s" xml:lang="zh-CN" '
         'xmlns="%s" xmlns:BambuStudio="%s">\n'
         % (THREEMF_UNIT, THREEMF_CORE_NS, BAMBU_NS)
     )
-    parts.append(' <metadata name="Title">%s</metadata>\n' % escape(title))
+    emit(' <metadata name="Title">%s</metadata>\n' % escape(title))
     # Application 必须以 "BambuStudio-" 开头 —— 这是拓竹 bbs_3mf.cpp 判定
     # 「本工程文件」的开关（m_is_bbl_3mf）；否则 project_settings.config
     # 会被整体忽略（实测 varG 实验）。真实作者是我们，这里声明为
     # 兼容生成器并保留 Title/Description 里的产品信息。
-    parts.append(' <metadata name="Application">%s</metadata>\n' % escape(BAMBU_APP_TAG))
-    parts.append(' <metadata name="BambuStudio:3mfVersion">1</metadata>\n')
-    parts.append(' <resources>\n')
+    emit(' <metadata name="Application">%s</metadata>\n' % escape(BAMBU_APP_TAG))
+    emit(' <metadata name="BambuStudio:3mfVersion">1</metadata>\n')
+    emit(' <resources>\n')
 
     # basematerials
     #
@@ -176,13 +259,13 @@ def build_3mf_model_xml(verts, tris, tri_mats, materials,
     # 可编辑 UI」在待办里，一旦用户能自己填色名，就是"填个引号就导不出"。
     # 注意 quoteattr 会自己加首尾引号，所以格式串里不能再写 "..."，也不能
     # 先 escape 一遍（会变成 &amp;amp; 双重转义）。
-    parts.append('  <basematerials id="1">\n')
+    emit('  <basematerials id="1">\n')
     for m in materials:
         nm = str(m.get("name", m.get("key", "material")))
         col = srgb_tuple_to_hex(m.get("srgb", (1.0, 1.0, 1.0)))
-        parts.append('   <base name=%s displaycolor=%s/>\n'
+        emit('   <base name=%s displaycolor=%s/>\n'
                      % (quoteattr(nm), quoteattr(col)))
-    parts.append('  </basematerials>\n')
+    emit('  </basematerials>\n')
 
     if split_by_material:
         # 每个材质一个 mesh object
@@ -206,18 +289,18 @@ def build_3mf_model_xml(verts, tris, tri_mats, materials,
                 used.add(a); used.add(b); used.add(c)
             used_list = sorted(used)
             remap = {old: new for new, old in enumerate(used_list)}
-            parts.append('  <object id="%d" type="model" pid="1" pindex="%d">\n'
+            emit('  <object id="%d" type="model" pid="1" pindex="%d">\n'
                          % (next_id, mi))
-            parts.append('   <mesh>\n    <vertices>')
+            emit('   <mesh>\n    <vertices>')
             for vi in used_list:
                 x, y, z = verts[vi]
-                parts.append('<vertex x="%s" y="%s" z="%s"/>' % (_fmt(x), _fmt(y), _fmt(z)))
-            parts.append('</vertices>\n    <triangles>\n')
+                emit('<vertex x="%s" y="%s" z="%s"/>' % (_fmt(x), _fmt(y), _fmt(z)))
+            emit('</vertices>\n    <triangles>\n')
             for k in tri_idx:
                 a, b, c = tris[k]
-                parts.append('     <triangle v1="%d" v2="%d" v3="%d"/>\n'
+                emit('     <triangle v1="%d" v2="%d" v3="%d"/>\n'
                              % (remap[a], remap[b], remap[c]))
-            parts.append('    </triangles>\n   </mesh>\n  </object>\n')
+            emit('    </triangles>\n   </mesh>\n  </object>\n')
             next_id += 1
 
         # ---- v1.0.15：额外部件（底板）----
@@ -229,46 +312,49 @@ def build_3mf_model_xml(verts, tris, tri_mats, materials,
             if not _et:
                 continue
             obj_ids.append(next_id)
-            parts.append('  <object id="%d" type="model" pid="1" pindex="%d">\n'
+            emit('  <object id="%d" type="model" pid="1" pindex="%d">\n'
                          % (next_id, max(0, int(_ep.get("mat", 0)))))
-            parts.append('   <mesh>\n    <vertices>')
+            emit('   <mesh>\n    <vertices>')
             for (x, y, z) in _ev:
-                parts.append('<vertex x="%s" y="%s" z="%s"/>'
+                emit('<vertex x="%s" y="%s" z="%s"/>'
                              % (_fmt(x), _fmt(y), _fmt(z)))
-            parts.append('</vertices>\n    <triangles>\n')
+            emit('</vertices>\n    <triangles>\n')
             for (a, b, c) in _et:
-                parts.append('     <triangle v1="%d" v2="%d" v3="%d"/>\n'
+                emit('     <triangle v1="%d" v2="%d" v3="%d"/>\n'
                              % (a, b, c))
-            parts.append('    </triangles>\n   </mesh>\n  </object>\n')
+            emit('    </triangles>\n   </mesh>\n  </object>\n')
             next_id += 1
 
         # assembly
         asm_id = next_id
-        parts.append('  <object id="%d" type="model">\n   <components>\n' % asm_id)
+        emit('  <object id="%d" type="model">\n   <components>\n' % asm_id)
         for oid in obj_ids:
-            parts.append('    <component objectid="%d" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
+            emit('    <component objectid="%d" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
                          % oid)
-        parts.append('   </components>\n  </object>\n')
+        emit('   </components>\n  </object>\n')
         build_item = asm_id
     else:
-        parts.append('  <object id="2" type="model" pid="1" pindex="0">\n')
-        parts.append('   <mesh>\n    <vertices>%s</vertices>\n' % v_block)
-        parts.append('    <triangles>\n')
+        emit('  <object id="2" type="model" pid="1" pindex="0">\n')
+        # v1.0.18：顶点逐条写出，不再拼 v_block（大网格下同样是上百 MB）
+        emit('   <mesh>\n    <vertices>')
+        for (x, y, z) in verts:
+            emit('<vertex x="%s" y="%s" z="%s"/>' % (_fmt(x), _fmt(y), _fmt(z)))
+        emit('</vertices>\n')
+        emit('    <triangles>\n')
         for k, (a, b, c) in enumerate(tris):
-            parts.append('     <triangle v1="%d" v2="%d" v3="%d" pid="1" pindex="%d"/>\n'
+            emit('     <triangle v1="%d" v2="%d" v3="%d" pid="1" pindex="%d"/>\n'
                          % (a, b, c, min(tri_mats[k], n_mat - 1)))
-        parts.append('    </triangles>\n   </mesh>\n  </object>\n')
+        emit('    </triangles>\n   </mesh>\n  </object>\n')
         build_item = 2
         obj_ids = [2]
 
-    parts.append(' </resources>\n')
+    emit(' </resources>\n')
     # build item 必须带 transform 把整体平移到板材中心（见上方 _center 说明）
-    parts.append(' <build>\n  <item objectid="%d" transform="1 0 0 0 1 0 0 0 1 %s" printable="1"/>\n </build>\n'
+    emit(' <build>\n  <item objectid="%d" transform="1 0 0 0 1 0 0 0 1 %s" printable="1"/>\n </build>\n'
                  % (build_item, _center))
-    parts.append('</model>\n')
+    emit('</model>\n')
 
-    xml = "".join(parts)
-    return xml, obj_ids, build_item
+    return obj_ids, build_item
 
 
 def build_model_settings_config(obj_ids, materials, used_materials,
@@ -628,51 +714,75 @@ def export_3mf(filepath, bm, materials, title="叠色浮雕",
     if not tris:
         raise ValueError("网格为空，无法导出")
 
-    xml, obj_ids, build_item = build_3mf_model_xml(
-        verts, tris, tri_mats, materials, title=title,
-        split_by_material=split_by_material,
-        extra_parts=(extra_parts if split_by_material else None))
-
     used = []
     n_mat = max(1, len(materials))
     by_mat = group_by_material(verts, tris, tri_mats, n_mat)
     for mi in range(n_mat):
         if by_mat[mi]:
             used.append(mi)
-    # obj_ids 的顺序 = 颜色部件（按材质升序）在前、额外部件在后，extruder
-    # 映射必须按同一顺序续上，否则底板的耗材槽会指错（v1.0.15）。
-    obj_used = used[:len(obj_ids)]
-    _part_names = [str(materials[mi].get("name", materials[mi].get("key", "")))
-                   for mi in obj_used]
-    if split_by_material:
-        for _ep in (extra_parts or []):
-            if _ep.get("tris"):
-                obj_used.append(max(0, int(_ep.get("mat", 0))))
-                _part_names.append(str(_ep.get("name") or "底板"))
-
-    settings = None
-    project_settings = None
-    if bambu_mode:
-        # root_id 一律用 build_item —— 拆部件时是 assembly，不拆时就是那个
-        # 唯一的 object（见 build_model_settings_config 的说明）
-        settings = build_model_settings_config(obj_ids, materials, obj_used,
-                                               root_id=build_item,
-                                               part_names=_part_names)
-        project_settings = build_project_settings(
-            materials=materials, extra=extra_settings,
-            filament_extra=filament_settings)
 
     os.makedirs(os.path.dirname(os.path.abspath(filepath)) or ".", exist_ok=True)
-    with zipfile.ZipFile(filepath, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", _CONTENT_TYPES)
-        z.writestr("_rels/.rels", _RELS)
-        z.writestr("3D/3dmodel.model", xml)
-        if settings is not None:
-            z.writestr("Metadata/model_settings.config", settings)
-        if project_settings is not None:
-            z.writestr("Metadata/project_settings.config", project_settings)
-        if color_guide:
-            z.writestr("Metadata/color_guide.txt", color_guide)
+    # v1.0.18：先写 .part，全部写完才原子改名。
+    #   ① 模型 XML 改成流式写（见 _XmlEmitter），峰值不再随网格体积翻 3~4 倍；
+    #   ② 中途失败时不会留下只有 [Content_Types].xml + _rels/.rels 的 615 字节
+    #      残包（用户 2026-11-24 导出的 111.3mf 就是这种，切片器打不开）；
+    #   ③ os.replace 是原子的，原有的好文件在成功之前不会被破坏。
+    tmp = filepath + ".part"
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", _CONTENT_TYPES)
+            z.writestr("_rels/.rels", _RELS)
+            # 预估 XML 体积，只有可能超 1 GB 才开 ZIP64 —— 小文件保持原来的
+            # zip 结构，不给切片器引入没必要的扩展字段。
+            est = len(tris) * 48 + len(verts) * 40
+            with z.open("3D/3dmodel.model", "w",
+                        force_zip64=est > (1 << 30)) as fp:
+                obj_ids, build_item = write_3mf_model_xml(
+                    fp, verts, tris, tri_mats, materials, title=title,
+                    split_by_material=split_by_material,
+                    extra_parts=(extra_parts if split_by_material else None))
+
+            # obj_ids 的顺序 = 颜色部件（按材质升序）在前、额外部件在后，extruder
+            # 映射必须按同一顺序续上，否则底板的耗材槽会指错（v1.0.15）。
+            # obj_ids 只有把模型写出来才知道（流式），所以这几行从原来的
+            # "打开 zip 之前" 挪到 "写完模型、写 settings 之前" —— 条目顺序不变。
+            obj_used = used[:len(obj_ids)]
+            _part_names = [str(materials[mi].get("name",
+                                                 materials[mi].get("key", "")))
+                           for mi in obj_used]
+            if split_by_material:
+                for _ep in (extra_parts or []):
+                    if _ep.get("tris"):
+                        obj_used.append(max(0, int(_ep.get("mat", 0))))
+                        _part_names.append(str(_ep.get("name") or "底板"))
+
+            settings = None
+            project_settings = None
+            if bambu_mode:
+                # root_id 一律用 build_item —— 拆部件时是 assembly，不拆时就是
+                # 那个唯一的 object（见 build_model_settings_config 的说明）
+                settings = build_model_settings_config(
+                    obj_ids, materials, obj_used, root_id=build_item,
+                    part_names=_part_names)
+                project_settings = build_project_settings(
+                    materials=materials, extra=extra_settings,
+                    filament_extra=filament_settings)
+
+            if settings is not None:
+                z.writestr("Metadata/model_settings.config", settings)
+            if project_settings is not None:
+                z.writestr("Metadata/project_settings.config", project_settings)
+            if color_guide:
+                z.writestr("Metadata/color_guide.txt", color_guide)
+        os.replace(tmp, filepath)
+    except BaseException:
+        # 只清本次自己写的 .part，绝不碰已存在的 .3mf
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
     return {
         "path": os.path.abspath(filepath),

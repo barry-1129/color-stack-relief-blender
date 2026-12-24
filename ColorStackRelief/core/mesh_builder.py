@@ -597,7 +597,7 @@ def count_degenerate_faces(bm, eps2=1e-10):
 
 
 def build_engraved_back(bm, w, h, size_x, size_y, top_mm, depth_grid, mat,
-                        level_mm=0.05, progress=None):
+                        level_mm=0.05, progress=None, keep=None):
     """反面单色凹刻板（v1.44.0 / R54，浮雕明信片专用）。
 
     几何语义：板体占 ``[depth, top_mm]`` —— **顶面**是 z = ``top_mm`` 的平面
@@ -622,6 +622,14 @@ def build_engraved_back(bm, w, h, size_x, size_y, top_mm, depth_grid, mat,
     【行方向】与 build_stack_card / build_relief 一致：``row 0`` 是图片上方，
     对应几何 y 的最大侧 —— 否则反面图案会上下颠倒。
     """
+    if keep is not None:
+        keep = [[bool(v) for v in line] for line in keep]
+
+    def kvalid(r, c):
+        if r < 0 or r >= h or c < 0 or c >= w:
+            return False
+        return True if keep is None else bool(keep[r][c])
+
     dx = size_x / float(w)
     dy = size_y / float(h)
     top = float(top_mm)
@@ -696,6 +704,8 @@ def build_engraved_back(bm, w, h, size_x, size_y, top_mm, depth_grid, mat,
         y0 = (h - row - 1) * dy
         y1 = y0 + dy
         for col in range(w):
+            if keep is not None and not keep[row][col]:
+                continue
             xa = col * dx
             xb = (col + 1) * dx
             z = zb(row, col)
@@ -705,9 +715,11 @@ def build_engraved_back(bm, w, h, size_x, size_y, top_mm, depth_grid, mat,
             face_down(xa, y0, xb, y1, z)
 
             # ---- x 方向 ----
-            if col == 0:                      # 左外壁（唯一的 -x 面）
+            # v1.0.23：朝背景（keep=False）的一侧是裸露外墙，整段 z..top；
+            # 两个相邻保留格之间仍只在"右 / 下"一侧建台阶墙（每条边一次）。
+            if not kvalid(row, col - 1):      # 左外壁（-x）
                 wall_x(xa, y0, y1, z, top, normal_pos=False)
-            if col == w - 1:                  # 右外壁
+            if not kvalid(row, col + 1):      # 右外壁（+x）
                 wall_x(xb, y0, y1, z, top, normal_pos=True)
             else:                             # 与右邻的台阶（只在这里建一次）
                 zn = zb(row, col + 1)
@@ -716,9 +728,9 @@ def build_engraved_back(bm, w, h, size_x, size_y, top_mm, depth_grid, mat,
                            normal_pos=(z < zn))
 
             # ---- y 方向 ----
-            if row == 0:                      # 上外壁（唯一的 +y 面）
+            if not kvalid(row - 1, col):      # 上外壁（+y）
                 wall_y(y1, xa, xb, z, top, normal_pos=True)
-            if row == h - 1:                  # 下外壁
+            if not kvalid(row + 1, col):      # 下外壁（-y）
                 wall_y(y0, xa, xb, z, top, normal_pos=False)
             else:                             # 与下方邻格的台阶
                 zn = zb(row + 1, col)
@@ -816,7 +828,8 @@ def center_and_ground(bm, size_x, size_y, margin=0.0):
 
 
 def build_stack_card(bm, w, h, size_x, size_y, base_mm, band_mm, band_mats,
-                     base_mat, bottom_mat=None, base_mats=None, progress=None):
+                     base_mat, bottom_mat=None, base_mats=None, progress=None,
+                     keep=None):
     """色深叠色卡（v1.4）：底板 + N 片色层的体素实体（每色一个封闭壳）。
 
     参考方案（MakerWorld「151 宝可梦叠色卡」）的表示方式：**每种颜色一个
@@ -849,7 +862,20 @@ def build_stack_card(bm, w, h, size_x, size_y, base_mm, band_mm, band_mats,
 
     【法线】所有面的环绕在此显式写对（face_y 的叉积方向容易口算错，见
     函数内注释），不再依赖 recalc_face_normals。
+
+    【v1.0.23 抠图 keep】``keep``（h×w bool，True=保留）给定时，False 的格子
+    **整列不建任何面**（异形板：背景处没有材料）；True 格子朝向 False/画布外
+    的那一侧按裸露外墙建面（用本格该层的材质）—— 与 build_relief 里
+    ``Hc<=1e-9: continue`` 的处理同一口径，水密性（boundary 0）不变。
     """
+    if keep is not None:
+        keep = [[bool(v) for v in line] for line in keep]
+
+    def kvalid(r, c):
+        if r < 0 or r >= h or c < 0 or c >= w:
+            return False
+        return True if keep is None else bool(keep[r][c])
+
     nb = len(band_mats)
     bottom_mat = base_mat if bottom_mat is None else bottom_mat
     # v1.0.15：允许 base_mm = 0（叠色浮雕 / 单面平板的底板另建独立对象）。
@@ -928,6 +954,8 @@ def build_stack_card(bm, w, h, size_x, size_y, base_mm, band_mm, band_mats,
         y0 = (h - row - 1) * dy
         y1 = y0 + dy
         for col in range(w):
+            if keep is not None and not keep[row][col]:
+                continue
             xa = col * dx
             xb = (col + 1) * dx
             for k in range(_nseg):
@@ -949,32 +977,87 @@ def build_stack_card(bm, w, h, size_x, size_y, base_mm, band_mm, band_mats,
                     # 顶盖（外表面，法线 +z）
                     face_ccw_z(m, xa, y0, xb, y1, zh)
                 # ---- ±x 面 ----
-                if col == 0:
+                if not kvalid(row, col - 1) or cell_mat(k, row, col - 1) != m:
                     face_x(m, xa, y0, y1, zl, zh, normal_pos=False)
-                else:
-                    m_nb = cell_mat(k, row, col - 1)
-                    if m_nb != m:
-                        face_x(m, xa, y0, y1, zl, zh, normal_pos=False)
-                if col == w - 1:
+                if not kvalid(row, col + 1) or cell_mat(k, row, col + 1) != m:
                     face_x(m, xb, y0, y1, zl, zh, normal_pos=True)
-                else:
-                    m_nb = cell_mat(k, row, col + 1)
-                    if m_nb != m:
-                        face_x(m, xb, y0, y1, zl, zh, normal_pos=True)
                 # ---- ±y 面 ----
                 # 注意图像行方向：row-1（图上方）对应几何 y1 一侧
-                if row == 0:
+                if not kvalid(row - 1, col) or cell_mat(k, row - 1, col) != m:
                     face_y(m, y1, xa, xb, zl, zh, normal_pos=True)
-                else:
-                    m_nb = cell_mat(k, row - 1, col)
-                    if m_nb != m:
-                        face_y(m, y1, xa, xb, zl, zh, normal_pos=True)
-                if row == h - 1:
+                if not kvalid(row + 1, col) or cell_mat(k, row + 1, col) != m:
                     face_y(m, y0, xa, xb, zl, zh, normal_pos=False)
-                else:
-                    m_nb = cell_mat(k, row + 1, col)
-                    if m_nb != m:
-                        face_y(m, y0, xa, xb, zl, zh, normal_pos=False)
         # v1.0.16：逐行回报进度（每 8 行一次）
         if progress is not None and (row % 8 == 0 or row == h - 1):
             progress((row + 1) / float(max(1, h)))
+
+
+def build_plate(bm, keep, size_x, size_y, z0, z1, mat, offset=(0.0, 0.0)):
+    """按蒙版外形的异形底板（v1.0.23 抠图）：只挤出 keep=True 的格子。
+
+    ``keep``：h×w bool（row 0 = 图上方 = 几何 y 最大侧，与其它建模函数同向）。
+    每格建顶/底两面 + 朝 False / 画布外侧的竖墙（每条边界边恰好一面）。
+    共用同一个 :class:`_VertexCache`，相邻格共享顶点 → 单一闭合壳：
+    boundary 0、非流形 0。``offset`` 用于跟已经居中的柱体对齐（柱体先经
+    ``center_and_ground`` 平移了多少，这里就偏多少）。
+    """
+    h = len(keep)
+    if h <= 0:
+        return
+    w = len(keep[0]) if len(keep[0]) else 0
+    if w <= 0:
+        return
+    rows = [[bool(v) for v in line] for line in keep]
+    zl, zh = float(z0), float(z1)
+    if zh - zl <= 1e-9:
+        return
+    ox, oy = float(offset[0]), float(offset[1])
+    dx = float(size_x) / float(w)
+    dy = float(size_y) / float(h)
+    c = _VertexCache(bm)
+
+    def kvalid(r, cc):
+        return 0 <= r < h and 0 <= cc < w and rows[r][cc]
+
+    def face_up(xa, ya, xb, yb):
+        _safe_face(bm, [c.get(xa, ya, zh), c.get(xb, ya, zh),
+                        c.get(xb, yb, zh), c.get(xa, yb, zh)], mat)
+
+    def face_dn(xa, ya, xb, yb):
+        _safe_face(bm, [c.get(xa, ya, zl), c.get(xa, yb, zl),
+                        c.get(xb, yb, zl), c.get(xb, ya, zl)], mat)
+
+    def face_x(x, ya, yb, normal_pos):
+        p0 = c.get(x, ya, zl)
+        p1 = c.get(x, yb, zl)
+        p2 = c.get(x, yb, zh)
+        p3 = c.get(x, ya, zh)
+        _safe_face(bm, [p0, p1, p2, p3] if normal_pos
+                   else [p1, p0, p3, p2], mat)
+
+    def face_y(y, xa, xb, normal_pos):
+        p0 = c.get(xa, y, zl)
+        p1 = c.get(xb, y, zl)
+        p2 = c.get(xb, y, zh)
+        p3 = c.get(xa, y, zh)
+        _safe_face(bm, [p0, p1, p2, p3] if not normal_pos
+                   else [p1, p0, p3, p2], mat)
+
+    for row in range(h):
+        y0 = (h - row - 1) * dy + oy
+        y1 = y0 + dy
+        for col in range(w):
+            if not rows[row][col]:
+                continue
+            xa = col * dx + ox
+            xb = xa + dx
+            face_up(xa, y0, xb, y1)
+            face_dn(xa, y0, xb, y1)
+            if not kvalid(row, col - 1):
+                face_x(xa, y0, y1, False)
+            if not kvalid(row, col + 1):
+                face_x(xb, y0, y1, True)
+            if not kvalid(row - 1, col):
+                face_y(y1, xa, xb, True)
+            if not kvalid(row + 1, col):
+                face_y(y0, xa, xb, False)

@@ -23,12 +23,12 @@
     三段可各自收起，面板不再一长到底。
 """
 
-import math
-
 import bpy
 
 from . import constants as C
 from . import i18n as I
+from .core import image_analysis as IA
+from .core import matte as MT
 
 _CATEGORY = "叠色浮雕"
 
@@ -121,8 +121,109 @@ class CSTACK_PT_main(_Base, bpy.types.Panel):
             except Exception:
                 box.label(text=I.t("当前：%s") % props.image.name,
                           icon="CHECKMARK")
+
+            # 照片去边框（v1.0.20 → v1.0.21）已独立为「第 2 步 · 预处理（去边框）」
+            # 面板：去边框不是"选图"的一部分，而且原先藏在这个 if 分支里，
+            # 未载入图片时整块不渲染 —— 用户根本看不到这个功能。
         else:
             box.label(text=I.t("尚未选择图片"), icon="INFO")
+
+
+# ---------------------------------------------------------------------------
+# 第 2 步 · 预处理（去边框）（v1.0.21）
+# ---------------------------------------------------------------------------
+class CSTACK_PT_preprocess(_Base, bpy.types.Panel):
+    """第 2 步 · 图片预处理：生成预览图 → 自动抠图 / 画笔修补 / 清除抠图。
+
+    v1.0.21 从第 1 步独立出来；v1.0.26 改名「图片预处理」；v1.0.27 删除风格化，
+    「生成预览图」回到第一位 —— 先框选裁切，再抠背景。
+    """
+
+    bl_idname = "CSTACK_PT_preprocess"
+    bl_label = "第 2 步 · 图片预处理"
+    bl_parent_id = "CSTACK_PT_main"
+
+    def draw(self, context):
+        layout = self.layout
+        props = context.scene.cstack
+        box = layout.box()
+
+        if props.image is None:
+            box.label(text=I.t("先在第 1 步载入照片，再来处理图片"),
+                      icon="INFO")
+            return
+
+        _crop = (props.crop_left, props.crop_right,
+                 props.crop_top, props.crop_bottom)
+        if any(float(v) > 1e-6 for v in _crop):
+            try:
+                nw, nh = IA.effective_size(props.image, _crop)
+                # 读数与「框选裁切」的反馈用同一句文案：
+                # 同一组数字在面板和状态栏不一致，用户会以为裁错了。
+                box.label(text=I.t("已裁 上%.1f%% 下%.1f%% 左%.1f%% "
+                                   "右%.1f%% ｜ 剩 %d × %d")
+                          % (props.crop_top * 100.0,
+                             props.crop_bottom * 100.0,
+                             props.crop_left * 100.0,
+                             props.crop_right * 100.0, nw, nh),
+                          icon="CHECKMARK")
+            except Exception:  # noqa: BLE001 —— 面板绝不因读数崩
+                pass
+
+        # ---- 生成预览图（v1.0.27 回到第一位）：框选裁切 ----
+        row2 = box.row(align=True)
+        row2.scale_y = 1.3
+        row2.operator("cstack.crop_preview", icon="IMAGE_DATA",
+                      text=I.t("生成预览图"))
+        box.label(text=I.t("预览图里拖动可框选保留区域，松开即裁切"), icon="INFO")
+
+        # ---- 主体勾线（v1.0.32）：手动轮廓 → 自动抠图的硬约束 ----
+        row_o = box.row(align=True)
+        row_o.operator("cstack.outline_draw", icon="GP_SELECT_POINTS",
+                       text=I.t("主体勾线"))
+        row_o.operator("cstack.outline_clear", icon="X",
+                       text=I.t("清除勾线"))
+        _outline = None
+        try:
+            _outline = props.outline_array()
+        except Exception:  # noqa: BLE001 —— 面板绝不因读数崩
+            _outline = None
+        if _outline is not None:
+            box.label(text=I.t("已勾线：自动抠图将只保留勾线内的内容"),
+                      icon="CHECKMARK")
+
+        # ---- 抠图（v1.0.23）：只保留主体，背景处不建模（异形板）----
+        row3 = box.row(align=True)
+        row3.operator("cstack.auto_matte", icon="IMAGE_ALPHA",
+                      text=I.t("自动抠图"))
+        row3.operator("cstack.matte_brush", icon="BRUSH_DATA",
+                      text=I.t("画笔修补"))
+        row3.operator("cstack.matte_clear", icon="LOOP_BACK",
+                      text=I.t("清除抠图"))
+
+        _matte = None
+        try:
+            _matte = props.matte_array()
+        except Exception:  # noqa: BLE001 —— 面板绝不因读数崩
+            _matte = None
+        if _matte is not None:
+            box.label(text=I.t("抠图生效：保留主体 %.0f%%（背景不建模）")
+                      % (MT.kept_fraction(_matte) * 100.0),
+                      icon="CHECKMARK")
+            box.label(text=I.t("「画笔修补」里左键擦背景、Shift+左键刷回主体"),
+                      icon="INFO")
+        else:
+            box.label(text=I.t("自动抠图：只保留主体，背景不建模（异形板）"),
+                      icon="INFO")
+
+        if any(float(v) > 1e-6 for v in _crop):
+            box.prop(props, "crop_tweak", text=I.t("微调裁切"))
+            if props.crop_tweak:
+                col = box.column(align=True)
+                col.prop(props, "crop_top", slider=True)
+                col.prop(props, "crop_bottom", slider=True)
+                col.prop(props, "crop_left", slider=True)
+                col.prop(props, "crop_right", slider=True)
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +231,7 @@ class CSTACK_PT_main(_Base, bpy.types.Panel):
 # ---------------------------------------------------------------------------
 class CSTACK_PT_step2(_Base, bpy.types.Panel):
     bl_idname = "CSTACK_PT_step2"
-    bl_label = "第 2 步 · 参数设置"
+    bl_label = "第 3 步 · 参数设置"
     bl_parent_id = "CSTACK_PT_main"
 
     def draw(self, context):
@@ -174,41 +275,25 @@ def _draw_params_quality(layout, props):
 
     v1.23.0 起这里只画**三模式共有**的东西：模式、精细度、最长边；
     v1.27.0 起厚度改为自动计算，只显示结果。
-    外加柱宽/喷嘴的可打性提醒。质量等级与混色分别挪到另外两个子面板 ——
+    质量等级与混色分别挪到另外两个子面板 ——
     用户按"先定形状、再定精度、最后定用几卷料"的顺序看，不会互相干扰。
+
+    【v1.0.19 版式（用户 2026-11-28 手绘）】固定成"先参数、后说明"：
+        模型选择 → 分辨率 → 最长边尺寸 → 外框层数
+        → 这个模型的特点（常驻 INFO 行，取代下拉的悬停说明）
+        → 最长边读数（含外框与像素柱数）
+        → 总厚读数（叠色层 + 底板层）
+    旧版把 1~2 行说明夹在"模型选择"和参数中间，参数被推到面板下半屏；
+    现在可调的聚成一组、读数的聚成一组，扫一眼就分得清。
     """
     box = layout
 
-    # ---- 生成模式 ----
+    # ---- ① 模型选择 ----
     col = box.column(align=True)
     col.prop(props, "mode", text="")
     mode = props.mode
-    if mode == "mosaic":
-        box.label(text=I.t("全色平板：照片聚成 N 个色块，每块直接上色，顶面全平"),
-                  icon="INFO")
-        box.label(text=I.t("颜色所见即所得：预览就是实物，不做混色推算"),
-                  icon="CHECKMARK")
-    elif mode == "card":
-        box.label(text=I.t("双面平板：每面固定 6 层，两面同图，表面平整；"
-                           "白色可以叠在颜色外层，浅色更准"),
-                  icon="INFO")
-    elif mode == "single":
-        box.label(text=I.t("单面平板：正面叠 %d 层彩膜，下面是 0.40mm 白底板"
-                           "（正好 4 层白），反面纯白")
-                  % int(C.SINGLE_BANDS), icon="INFO")
-        box.label(text=I.t("层数固定，不用你算；每格只叠一种组合，不撒彩点"),
-                  icon="CHECKMARK")
-    elif mode == "postcard":
-        box.label(text=I.t("明信片浮雕：正面叠色浮雕（明暗→起伏、柱顶混色），"
-                           "反面单色凹刻"), icon="INFO")
-        box.label(text=I.t("正反两种厚度在下面分开设；反面图案另选一张图"),
-                  icon="CHECKMARK")
-    else:
-        box.label(text=I.t("叠色浮雕：明暗变成高低起伏，顶面按颜色抖动混色"),
-                  icon="INFO")
 
-    box.separator()
-    # ---- 三模式共有：精细度 / 尺寸 ----
+    # ---- ② 分辨率 / 最长边 / 外框层数 ----
     # v1.27.0：厚度不再给用户设 —— 由 C.auto_thickness_total 按模式与幅面算，
     # 面板只把结果显示出来（用户关心的是"打出来多厚"，不是内部拆分）。
     col = box.column(align=True)
@@ -218,15 +303,6 @@ def _draw_params_quality(layout, props):
              text_ctxt=_TC)
     col.prop(props, "size_mm", text=I.t("最长边尺寸 (mm)"))
     col.prop(props, "rim_layers", text=I.t("外框层数"))
-    if int(getattr(props, "rim_layers", C.MODEL_RIM_LAYERS_DEFAULT)) > 0:
-        _rim_w = C.rim_mm_for_layers(props.rim_layers)
-        box.label(text=I.t("%d 层外框 = 四周各加 %.2f mm（底板色），成品最长边 %.2f mm")
-                       % (int(props.rim_layers), _rim_w,
-                          props.size_mm + 2.0 * _rim_w),
-                  icon="FULLSCREEN_ENTER")
-    else:
-        box.label(text=I.t("外框 0 层：不加外框，成品最长边就是 %.1f mm")
-                       % props.size_mm, icon="INFO")
 
     # ---- 明信片浮雕：两项厚度 + 反面图片（v1.44.0 / R54）----
     post_split = None
@@ -239,9 +315,9 @@ def _draw_params_quality(layout, props):
         c2.prop(props, "post_engrave_mm", slider=True,
                 text=I.t("反面凹刻深度"), text_ctxt=_TC)
         post_split = C.thickness_split(
-            "postcard", props.post_front_mm, props.stack_bands,
+            "postcard", props.post_front_mm, C.DEFAULT_STACK_BANDS,
             props.post_engrave_mm)
-        _post_film = 2.0 * int(props.stack_bands) * 0.10
+        _post_film = 2.0 * int(C.DEFAULT_STACK_BANDS) * 0.10
         _post_layers = int(round(float(post_split["relief_mm"]) / 0.10))
         _post_var = max(0, _post_layers - int(round(_post_film / 0.10)))
         sub.label(text=I.t("正面 %.2f（共 %d 层：色膜 %d 层 %.2f + 起伏 %d 层 %.2f，"
@@ -260,7 +336,7 @@ def _draw_params_quality(layout, props):
         if _post_vis < 0.40:
             sub.label(text=I.t("⚠ 柱顶 %d 层色膜占 %.2f，画面实际只有 %.2f mm "
                                "落差（约 %d 层），接近平板")
-                      % (int(props.stack_bands) * 2, _post_film, _post_vis,
+                      % (int(C.DEFAULT_STACK_BANDS) * 2, _post_film, _post_vis,
                          int(round(_post_vis / 0.10))),
                       icon="ERROR")
         # v1.45.1 / R57：四周外扩边框 —— 成品外形比设定的最长边大 2×rim，
@@ -270,11 +346,11 @@ def _draw_params_quality(layout, props):
         # 两行说明（面板太吵）。凹刻深度已经有滑杆读数，白下沉在打印说明里。
         # 滑杆能滑到 0.8，但柱顶要放 2×bands 片色膜 —— 低于有效下限时几何会被
         # 抬回去（实测 0.8/1.0/1.2 出的是同一个模型），必须当面说清。
-        _eff_min = C.postcard_min_front_mm(props.stack_bands)
+        _eff_min = C.postcard_min_front_mm(C.DEFAULT_STACK_BANDS)
         if props.post_front_mm < _eff_min - 1e-6:
             sub.label(text=I.t("⚠ 低于 %.2f mm 建不出来（柱顶要放 %d 片 0.1mm "
                                "色膜），实际会按 %.2f mm 建")
-                      % (_eff_min, 2 * int(props.stack_bands), _eff_min),
+                      % (_eff_min, 2 * int(C.DEFAULT_STACK_BANDS), _eff_min),
                       icon="ERROR")
 
         sub.separator()
@@ -301,45 +377,110 @@ def _draw_params_quality(layout, props):
             sub.label(text=I.t("未选：反面是平的（只打背板，不刻图案）"),
                       icon="INFO")
 
-    # ---- 厚度 + 预估像素（v1.0.15 用户 2026-11-20：只留这两个数）----
-    # 用户原话：「精简这段说明，只需要体现整个模型厚度和预计像素」。
-    # 旧版每个模式各 2~3 行（底板/色块层拆分、色膜层数、色块数…），面板太吵。
-    # 现在一行报总厚 + 长边格数 + 像素柱数；明信片因为正反厚度可调，读数留在
-    # 上面的「厚度（正反分开设）」里，这里不重复。
-    # v1.0.6：双面卡的层数是固定值（CARD_BANDS_PER_SIDE），不跟 stack_bands
-    # 滑杆走。这里必须传同一个值，否则读数会算成"4 层 × 0.15mm"。
-    _bands = (C.CARD_BANDS_PER_SIDE if mode == "card" else props.stack_bands)
-    split = C.thickness_split(
-        mode, C.auto_thickness_total(mode, props.size_mm, _bands),
-        _bands,
-        (props.post_engrave_mm if mode == "postcard" else None))
+    # ---- ③ 这个模型的特点（v1.0.19：从参数上方挪到参数下方）----
+    # 用户 2026-11-28 手绘版式要求"参数在前、说明在后"。这些文案原来夹在
+    # 「模型选择」和「分辨率」之间，把三个真正要调的参数推到面板下半屏。
+    # 内容一字未改，只是位置下移；下拉的悬停说明已同时取消（见 props.py）。
+    box.separator()
+    if mode == "mosaic":
+        box.label(text=I.t("全色平板：照片聚成 N 个色块，每块直接上色，顶面全平"),
+                  icon="INFO")
+        box.label(text=I.t("颜色所见即所得：预览就是实物，不做混色推算"),
+                  icon="CHECKMARK")
+    elif mode == "card":
+        box.label(text=I.t("双面平板：每面固定 6 层，两面同图，表面平整；"
+                           "白色可以叠在颜色外层，浅色更准"),
+                  icon="INFO")
+    elif mode == "single":
+        box.label(text=I.t("单面平板：正面叠 %d 层彩膜，下面是 0.40mm 白底板"
+                           "（正好 4 层白），反面纯白")
+                  % int(C.SINGLE_BANDS), icon="INFO")
+        box.label(text=I.t("层数固定，不用你算；每格只叠一种组合，不撒彩点"),
+                  icon="CHECKMARK")
+    elif mode == "postcard":
+        box.label(text=I.t("明信片浮雕：正面叠色浮雕（明暗→起伏、柱顶混色），"
+                           "反面单色凹刻"), icon="INFO")
+        # v1.0.19：厚度项已挪到参数区（说明区在它下面），"在下面"改成"在上面"。
+        box.label(text=I.t("正反两种厚度在上面分开设；反面图案另选一张图"),
+                  icon="CHECKMARK")
+    else:
+        box.label(text=I.t("叠色浮雕：明暗变成高低起伏，顶面按颜色抖动混色"),
+                  icon="INFO")
+
+    # ---- ④ 最长边读数（含外框 + 像素柱数）----
+    # v1.0.19：原来"外框几层 = 四周各加多少"和"成品最长边"是两行、像素数又在
+    # 总厚那一行，用户手绘版式要把"最长边"合成一行读数：成品尺寸（当外框>0
+    # 时顺带给出 设定值 ＋ 2×外框 的算法）＋ 格数 ＋ 像素柱数。
+    _rim_layers = int(getattr(props, "rim_layers", C.MODEL_RIM_LAYERS_DEFAULT))
+    _rim_w = C.rim_mm_for_layers(_rim_layers) if _rim_layers > 0 else 0.0
+    _final_mm = float(props.size_mm) + 2.0 * _rim_w
 
     # 注意：不能写成 `int(a), int(b) if cond else (1,1)` —— 逗号优先级低于
     # 条件表达式，会先解引用 props.image 再判断，图片为空时直接抛异常。
+    _res = 0
+    _n = 0
     if props.image is not None:
-        iw, ih = int(props.image.size[0]), int(props.image.size[1])
+        # v1.0.20：柱数按**裁后**尺寸算 —— 生成链路用的是裁后长宽比，
+        # 读数若仍按原图算，裁掉一圈白边后面板会报出一个偏多的柱数。
+        try:
+            iw, ih = IA.effective_size(
+                props.image, (props.crop_left, props.crop_right,
+                              props.crop_top, props.crop_bottom))
+        except Exception:  # noqa: BLE001
+            iw, ih = int(props.image.size[0]), int(props.image.size[1])
         # v1.0.14：档位是唯一入口，柱数按档位映射后的格数算。
         _res = (int(props.resolution)
                 if (int(props.detail_level) == C.DEFAULT_DETAIL_LEVEL
                     and int(props.resolution) != C.DEFAULT_RES)
                 else C.detail_level_res(props.detail_level))
         if iw >= ih:
-            n = _res * max(1, int(round(_res * ih / float(max(1, iw)))))
+            _n = _res * max(1, int(round(_res * ih / float(max(1, iw)))))
         else:
-            n = _res * max(1, int(round(_res * iw / float(max(1, ih)))))
-        _total = (float(post_split["total_mm"]) if mode == "postcard"
-                  else float(split["total_mm"]))
-        box.label(text=I.t("总厚 %.2f mm ｜ 长边约 %d 格 · 约 %s 个像素柱")
-                       % (_total, _res, format(n, ",")), icon="SORTBYEXT")
+            _n = _res * max(1, int(round(_res * iw / float(max(1, ih)))))
+
+    if _rim_w > 1e-9:
+        _edge = I.t("最长边 %.2f mm（设定 %.2f ＋ 外框 2×%.2f）")
+        _edge %= (_final_mm, float(props.size_mm), _rim_w)
+    else:
+        _edge = I.t("最长边 %.2f mm") % _final_mm
+    if _n > 0:
+        box.label(text=_edge + I.t(" ｜ 长边约 %d 格 · 约 %s 个像素柱")
+                       % (_res, format(_n, ",")), icon="FULLSCREEN_ENTER")
+    else:
         # v1.0.17（用户 2026-11-22）：**面板不再出现任何内存警示**。
         # 理由：内存预算是按本机物理内存估的，别人的机器可能更大，提醒只多余；
         # 而且生成端本来就不降档，提示"仍按第 N 档生成"没有可操作价值。
         # 代价说明统一放进「分辨率」的悬停文字（分辨率越高越慢、越吃内存）。
-    else:
-        box.label(text=I.t("总厚 %.2f mm ｜ 选图后显示预估像素柱")
-                       % float(split["total_mm"]), icon="LAYER_ACTIVE")
+        box.label(text=_edge + I.t(" ｜ 选图后显示预估像素柱"),
+                  icon="FULLSCREEN_ENTER")
 
-    # v1.0.14：外框读数已挪到「最长边尺寸」下面（跟随外框层数控件）。
+    # ---- ⑤ 总厚读数（v1.0.19：补回"钱花在哪"的构成）----
+    # 用户手绘例图：`总厚 1.20mm ｜ 0.8mm 叠色层 + 0.40mm 底板层`。
+    # 构成全部来自 C.thickness_split（唯一厚度链路），面板不自己算。
+    # v1.0.6：双面卡的层数是固定值（CARD_BANDS_PER_SIDE），不跟 stack_bands
+    # 滑杆走。这里必须传同一个值，否则读数会算成"4 层 × 0.15mm"。
+    _bands = (C.CARD_BANDS_PER_SIDE if mode == "card"
+              else int(C.DEFAULT_STACK_BANDS))
+    split = C.thickness_split(
+        mode, C.auto_thickness_total(mode, props.size_mm, _bands),
+        _bands,
+        (props.post_engrave_mm if mode == "postcard" else None))
+
+    if mode == "postcard":
+        _total = float(post_split["total_mm"])
+        _comp = I.t("正面 %.2f ＋ 反面白 %.2f") % (float(post_split["front_mm"]),
+                                                  float(post_split["back_mm"]))
+    else:
+        _total = float(split["total_mm"])
+        if float(split["base_mm"]) > 1e-6:
+            _comp = I.t("叠色层 %.2f ＋ 底板 %.2f") % (float(split["relief_mm"]),
+                                                     float(split["base_mm"]))
+        elif mode == "card":
+            _comp = I.t("叠色层 %.2f（两面各 %.2f）") % (_total, _total * 0.5)
+        else:
+            _comp = I.t("叠色层 %.2f") % float(split["relief_mm"])
+    box.label(text=I.t("总厚 %.2f mm ｜ %s") % (_total, _comp),
+              icon="LAYER_ACTIVE")
 
     # ---- 采样方式（v1.7.3）----
     col = box.column(align=True)
@@ -384,7 +525,9 @@ def _draw_params_quality(layout, props):
 # ---------------------------------------------------------------------------
 def _draw_quality(layout, props):
     box = layout.box()
-    box.label(text=I.t("质量等级（三选一）"), icon="PRESET")
+    # v1.0.19（用户 2026-11-28 截图点名）：标题去掉「（三选一）」——下拉本身
+    # 就是单选，写出来只是噪音。
+    box.label(text=I.t("质量等级"), icon="PRESET")
     box.prop(props, "quality", text="")
 
     lv = props.quality_level
@@ -411,8 +554,9 @@ def _draw_quality(layout, props):
         box.label(text=I.t("%s ｜ 换色约 %d 次 ｜ 平均色差 ΔE≈%.0f")
                        % (I.t(lv.get("cn", "")), lv["ref_swaps"], lv["ref_err"]),
                   icon="CHECKMARK")
-    box.label(text=I.t("档位越低越省料：色块更大、换色更少、细节更少"),
-              icon="INFO")
+    # v1.0.19（用户 2026-11-28 截图点名）：删掉「档位越低越省料：色块更大、
+    # 换色更少、细节更少」—— 上一行已经在报当前档的换色次数与色差，
+    # 档位越高越费料是常识，这行只是重复。
 
     # v1.0.14：混色模型固定「叠层混色」，兼容模式不再从面板进入 ——
     # 这里只说明当前上色方式会怎么处理细节。
@@ -515,19 +659,9 @@ def _draw_color_height(layout, props):
             box.label(text=I.t("竖墙用底板白：省料，但落差处会露白条"),
                       icon="ERROR")
 
-    # v1.29.0：删掉「按拓竹套装色显示」复选框与两条拓竹说明 —— 它只改显示色、
-    # 不影响打印结果，用户明确要求去掉这类噪音。属性保留（旧工程不炸）。
-    # v1.0.9（用户 2026-11-15 截图点名）：全模式下删掉「分析图片配色」按钮与
-    # 它的结果区 —— 配色现在由「混色色组 + 计算依据」两档决定，不需要再让
-    # 用户点一次"分析"。算子保留（旧脚本仍可调用），只是面板不再暴露。
-
-    # 【v1.28.0 / R35 面板收缩】锚点模式 / 高度方式 / 明暗层次 / 对比度 /
-    # 反转明暗 五项**整体撤掉**：
-    #   * 锚点模式：②③ 现在共用双面卡那套镜像多集配色器，没有档位可选；
-    #   * 高度方式：固定「分区配色」（色带/纯亮度是旧实验档，实测都更差）；
-    #   * 明暗层次 / 对比度 / 反转：固定 1.0 / 1.0 / 关 —— 用户要的是
-    #     "照片什么样就什么样"，不再提供会把起伏压平或反过来的旋钮。
-    # RNA 全部保留（旧 .blend 不炸），但 as_params 已固定成上面这些值。
+    # 已下线的旧旋钮（锚点模式 / 高度方式 / 明暗层次 / 对比度 / 变化明暗 /
+    # 底板色 / 套装色显示 / 墙层数 等）的属性与生成分支均已删除；
+    # 配色只保留「混色色组 + 计算依据 + 上色方式」三档。
 
     # v1.45.1 / R57：末尾的「说明：」整块删掉（用户截图点名）。
     # 机理说明留在 README 与打印说明里，面板只留可操作的参数与读数。
@@ -538,7 +672,7 @@ def _draw_color_height(layout, props):
 # ---------------------------------------------------------------------------
 class CSTACK_PT_post(_Base, bpy.types.Panel):
     bl_idname = "CSTACK_PT_post"
-    bl_label = "第 3 步 · 后期处理"
+    bl_label = "第 4 步 · 后期处理"
     bl_parent_id = "CSTACK_PT_main"
 
     def draw(self, context):
@@ -564,7 +698,7 @@ class CSTACK_PT_post(_Base, bpy.types.Panel):
 # ---------------------------------------------------------------------------
 class CSTACK_PT_step3(_Base, bpy.types.Panel):
     bl_idname = "CSTACK_PT_step3"
-    bl_label = "第 4 步 · 导出"
+    bl_label = "第 5 步 · 导出"
     bl_parent_id = "CSTACK_PT_main"
 
     def draw(self, context):
@@ -616,10 +750,8 @@ class CSTACK_PT_step3(_Base, bpy.types.Panel):
             if _slots:
                 # 只印槽序，不再印"请按这个顺序装料"那行说明（v1.39.0 用户要求去掉）
                 sub.label(text=I.t("耗材槽顺序：%s") % _slots, icon="COLOR")
-            # v1.0.15（用户 2026-11-20）：整段「切片参数（写进 3MF）／墙层数」
-            # **删除** —— 模型四周的物理墙已经由「外框层数」实现，切片器自己的
-            # 墙层数交给用户预设。RNA 属性 bambu_wall_loops 保留（旧工程不炸），
-            # 只是不再写进 3MF、也不再出现在面板上。
+            # 切片参数固定由 BAMBU_FIXED 写死；模型四周的物理墙由「外框层数」
+            # 实现，切片器自己的墙层数交给用户预设。
         else:
             box.label(text=I.t("切片器会用它自己的预设；多色需你自己分配耗材"),
                       icon="INFO")
@@ -648,6 +780,7 @@ class CSTACK_PT_step3(_Base, bpy.types.Panel):
 
 classes = (
     CSTACK_PT_main,
+    CSTACK_PT_preprocess,
     CSTACK_PT_step2,
     CSTACK_PT_params_quality,
     CSTACK_PT_quality,
@@ -658,12 +791,13 @@ classes = (
 
 # 注册期文案的翻译键（retranslate 时按当前语言重写类属性）
 _PANEL_LABEL_KEYS = {
-    "CSTACK_PT_step2": "第 2 步 · 参数设置",
+    "CSTACK_PT_preprocess": "第 2 步 · 图片预处理",
+    "CSTACK_PT_step2": "第 3 步 · 参数设置",
     "CSTACK_PT_params_quality": "模型与尺寸",
     "CSTACK_PT_quality": "质量等级",
     "CSTACK_PT_color_height": "混色与配色",
-    "CSTACK_PT_post": "第 3 步 · 后期处理",
-    "CSTACK_PT_step3": "第 4 步 · 导出",
+    "CSTACK_PT_post": "第 4 步 · 后期处理",
+    "CSTACK_PT_step3": "第 5 步 · 导出",
 }
 _PANEL_BY_ID = {cls.bl_idname: cls for cls in classes}
 
