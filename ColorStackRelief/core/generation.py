@@ -2476,7 +2476,14 @@ def generate(params):
     slot = []
     PG.start("生成模型")
     try:
-        return _generate_impl(params, slot)
+        res = _generate_impl(params, slot)
+        # v1.2.0：给定模型贴合（外凸 / 嵌入开槽）。在进度条结束前做，
+        # 异常照常上抛（算子会弹窗报原因，不静默留下半贴合的板）。
+        _hp = params.get("host")
+        if _hp and _hp.get("file") and res.get("object") is not None:
+            from . import host_fit as _HF
+            res["host"] = _HF.apply(res["object"], _hp)
+        return res
     finally:
         PG.finish()
         for bm in slot:
@@ -2573,6 +2580,28 @@ def export_all(params):
     mat_meta = meta.get("materials") or [
         {"key": m.name, "name": m.name, "srgb": (1.0, 1.0, 1.0)} for m in me.materials
     ]
+
+    # ---- v1.2.0：给定模型贴合 -----
+    # 载体是独立部件、单材质：不管 bambu 模式开不开，整件都必须包含它。
+    # * 拆部件（拓竹模式开）→ 载体跟在颜色部件后作为 extra part（自带材质槽）；
+    # * 不拆部件 → 3MF 不写 extra_parts，载体几何并入主 bm（面设成追加槽索引）；
+    #   OBJ 的 extra_parts 不受 split 控制，只走前一条，不能重复输出。
+    _host_part, _host_mats = None, mat_meta
+    _host_name = obj.get("cstack_host_obj") or ""
+    if _host_name:
+        from . import host_fit as _HF
+        _host_part, _host_mats = _HF.export_part(_host_name, mat_meta)
+        if _host_part is not None:
+            mat_meta = _host_mats
+            _hobj = bpy.data.objects.get(_host_name)
+            if _want_split:
+                _extra_parts.append(_host_part)
+            elif _hobj is not None and _hobj.type == "MESH":
+                _n_before = len(bm.faces)
+                bm.from_mesh(_hobj.data)
+                bm.faces.ensure_lookup_table()
+                for _f in bm.faces[_n_before:]:
+                    _f.material_index = int(_host_part["mat"])
 
     results = {"triangulated": True, "outputs": {}}
     # v1.38.0 拓竹模式：关掉时连"按颜色拆部件"一起关 —— 拆了部件却不写耗材槽，

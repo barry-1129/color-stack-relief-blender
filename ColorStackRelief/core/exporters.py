@@ -222,11 +222,23 @@ def _emit_model_xml(emit, verts, tris, tri_mats, materials,
     # (128,128)。若 build item 不写 transform，模型整体掉到板材一角，被 GUI
     # 自动拖入后才显示偏位。这里整体平移到板材中心（按几何 bbox 中心算，
     # 即便将来 center_and_ground 没跑也能兜底居中）。
-    if verts:
-        xs = [v[0] for v in verts]
-        ys = [v[1] for v in verts]
-        tx = 128.0 - (min(xs) + max(xs)) * 0.5
-        ty = 128.0 - (min(ys) + max(ys)) * 0.5
+    # v1.2.0：额外部件（底板 / 贴合载体）也计入包围盒 —— 载体可能比照片板
+    # 大得多，只看主几何会把整件推到 plate 外。
+    _xmin = _xmax = _ymin = _ymax = None
+    for _arr in [verts] + [(ep.get("verts") or []) for ep in extra_parts]:
+        for _v in _arr:
+            _x, _y = _v[0], _v[1]
+            if _xmin is None or _x < _xmin:
+                _xmin = _x
+            if _xmax is None or _x > _xmax:
+                _xmax = _x
+            if _ymin is None or _y < _ymin:
+                _ymin = _y
+            if _ymax is None or _y > _ymax:
+                _ymax = _y
+    if _xmin is not None:
+        tx = 128.0 - (_xmin + _xmax) * 0.5
+        ty = 128.0 - (_ymin + _ymax) * 0.5
     else:
         tx = ty = 128.0
     _center = "%.5f %.5f 0" % (tx, ty)

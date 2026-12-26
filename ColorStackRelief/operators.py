@@ -7,6 +7,7 @@ import traceback
 
 import bpy
 from bpy.types import Operator
+from bpy_extras.io_utils import ImportHelper as _ImportHelper
 from mathutils import Matrix as _Matrix
 
 from . import constants as C
@@ -14,12 +15,14 @@ from . import i18n as I
 from .core import autocrop as AC
 from .core import color_engine as CE
 from .core import generation as GEN
+from .core import host_fit as HF
 from .core import image_analysis as IA
 from .core import lanyard as LAN
 from .core import mesh_builder as MB
 from .core import matte as MT
 from .core import view_nav as VN
 from .core import mosaic as MO
+from .core import shape_cut as SC
 
 
 # ---------------------------------------------------------------------------
@@ -388,13 +391,13 @@ def _is_ascii(path):
 
 
 def _default_export_dir():
-    """导出目录的兜底值：桌面「叠色浮雕工坊文件夹」。
+    """导出目录的兜底值：D:\\AI项目文件夹\\叠色浮雕。
 
     【v1.7.7 改口径】此前这里是"若已打开 .blend 就落在 .blend 旁边，否则桌面"。
     于是同一个插件在不同会话里会把文件吐到两个地方：用户存过工程文件之后，
     导出的 3MF/OBJ 就悄悄跑到工程目录去了，桌面那个文件夹反而空了。
-    用户要求"后续所有生成的文件都放在桌面的叠色浮雕工坊文件夹" —— 现在这条
-    路径是**唯一**的默认落点，与 .blend 在哪、有没有打开工程都无关。
+    【v1.1.1 / 2026-12-25】归档已迁到 D:\\AI项目文件夹\\叠色浮雕，默认落点随之
+    统一；现在这条路径是**唯一**的默认落点，与 .blend 在哪、有没有打开工程都无关。
     （面板上的「导出目录」仍可手改，那是用户显式选择，当然尊重。）
     """
     return C.DEFAULT_EXPORT_DIR
@@ -1983,6 +1986,62 @@ class CSTACK_OT_analyze(Operator):
 
 
 # ---------------------------------------------------------------------------
+# 给定模型贴合（v1.2.0）：导入载体模型 / 清除载体
+# ---------------------------------------------------------------------------
+class CSTACK_OT_host_import(Operator, _ImportHelper):
+    bl_idname = "cstack.host_import"
+    bl_label = "导入模型"
+    bl_description = "导入给定的平面模型（STL / OBJ）作为贴合载体"
+
+    bl_options = {"REGISTER", "UNDO"}
+    filename_ext = ".stl"
+    filter_glob: bpy.props.StringProperty(
+        default="*.stl;*.obj;*.STL;*.OBJ", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        props = _props(context)
+        path = getattr(self, "filepath", "") or ""
+        path = bpy.path.abspath(path) if path else ""
+        if not path and props.host_file:
+            path = bpy.path.abspath(props.host_file)
+        if not path:
+            return _fail(self, I.t("导入模型失败"), I.t("请选择模型文件。"))
+        try:
+            _ob, info = HF.import_host(path)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return _fail(self, I.t("导入模型失败"), "%s" % exc)
+        props.host_file = path
+        props.host_enabled = True
+        props.host_info = HF.summary(info)
+        props.status_text = I.t("已导入载体：%s") % props.host_info
+        _info(self, props.status_text)
+        return {"FINISHED"}
+
+
+class CSTACK_OT_host_clear(Operator):
+    bl_idname = "cstack.host_clear"
+    bl_label = "清除模型"
+    bl_description = "清除已导入的载体模型与贴合设置"
+
+    def execute(self, context):
+        props = _props(context)
+        # 只删导入预览的载体：已生成的叠色板还记着它自己的载体对象名，
+        # 删了导出就缺载体（由「清除所有生成结果」统一清）。
+        HF.remove_previews()
+        props.host_file = ""
+        props.host_info = ""
+        props.host_enabled = False
+        props.status_text = I.t("已清除载体模型。")
+        _info(self, props.status_text)
+        return {"FINISHED"}
+
+
+# ---------------------------------------------------------------------------
 # 生成模型
 # ---------------------------------------------------------------------------
 class CSTACK_OT_generate(Operator):
@@ -2054,6 +2113,18 @@ class CSTACK_OT_generate(Operator):
                 "每色壳仍封闭，切片不受影响。") % result["pinch"]
         if result.get("lanyard_note"):
             props.detail_text += "\n" + result["lanyard_note"]
+        # v1.2.0：贴合给定模型的结果（方式 / 板厚 / 顶面高度 / 警告）
+        _host = result.get("host")
+        if _host:
+            _how = (I.t("嵌入（开槽齐平，槽深 %.2f mm）")
+                    % float(_host.get("thickness", 0.0))
+                    if _host.get("embed") else I.t("外凸（不开槽）"))
+            props.detail_text += "\n" + (
+                I.t("已贴合载体：%s｜板厚 %.2f mm｜顶面 Z=%.2f mm")
+                % (_how, float(_host.get("thickness", 0.0)),
+                   float(_host.get("top_z", 0.0))))
+            for _w in (_host.get("warnings") or []):
+                props.detail_text += "\n⚠ " + _w
         if result.get("display_faces"):
             props.detail_text += I.t(
                 "\n已切到「打出来的颜色」显示：视口里就是成品顶面的颜色"
@@ -2423,7 +2494,7 @@ class CSTACK_OT_clear(Operator):
         # `ReferenceError: StructRNA of type Object has been removed`
         # （实测 t_install 在「清空后重新生成」这一步整脚本中断）。
         names = [o.name for o in bpy.data.objects
-                 if "cstack_meta" in o.keys()]
+                 if "cstack_meta" in o.keys() or o.get("cstack_host")]
         for nm in names:
             o = bpy.data.objects.get(nm)
             if o is None:
@@ -2521,6 +2592,399 @@ class CSTACK_OT_lanyard(Operator):
 
 
 # ---------------------------------------------------------------------------
+# 形状切割（v1.2.1）：后处理按矩形 / 圆形 / 心形裁出外形
+# ---------------------------------------------------------------------------
+_SHAPE_CN = {"rect": "矩形", "circle": "圆形", "heart": "心形"}
+
+
+def _shape_cut_find_obj(context):
+    """找已生成的模型（优先选中对象，其次场景中第一个带 cstack_meta 的）。"""
+    for o in context.selected_objects:
+        if "cstack_meta" in o.keys():
+            return o
+    for o in bpy.data.objects:
+        if "cstack_meta" in o.keys():
+            return o
+    return None
+
+
+def _shape_outline_create(poly, z):
+    """在 3D 视口里建一条橙色轮廓曲线（模型上方、置前显示）。"""
+    cu = bpy.data.curves.new("CSTACK_SHAPECUT_OUTLINE", 'CURVE')
+    cu.dimensions = '3D'
+    cu.bevel_depth = float(SC.OUTLINE_BEVEL_MM)
+    cu.bevel_resolution = 1
+    cu.use_fill_caps = True
+    sp = cu.splines.new('POLY')
+    sp.points.add(len(poly) - 1)
+    for i, (x, y) in enumerate(poly):
+        sp.points[i].co = (float(x), float(y), float(z), 1.0)
+    sp.use_cyclic_u = True
+    mat = bpy.data.materials.get("CSTACK_SHAPECUT_VIEW")
+    if mat is None:
+        mat = bpy.data.materials.new("CSTACK_SHAPECUT_VIEW")
+        mat.diffuse_color = (1.0, 0.42, 0.05, 1.0)
+    try:
+        cu.materials.append(mat)
+    except Exception:  # noqa: BLE001
+        pass
+    ob = bpy.data.objects.new("CSTACK_SHAPECUT_OUTLINE", cu)
+    try:
+        bpy.context.scene.collection.objects.link(ob)
+    except Exception:  # noqa: BLE001
+        pass
+    ob.show_in_front = True
+    ob.hide_select = True
+    ob.hide_render = True
+    return ob
+
+
+def _shape_outline_update(ob, poly, z):
+    if ob is None or ob.data is None:
+        return
+    cu = ob.data
+    sp = cu.splines[0] if cu.splines else None
+    if sp is None or len(sp.points) != len(poly):
+        try:
+            cu.splines.clear()
+        except Exception:  # noqa: BLE001
+            pass
+        sp = cu.splines.new('POLY')
+        sp.points.add(len(poly) - 1)
+        sp.use_cyclic_u = True
+    for i, (x, y) in enumerate(poly):
+        sp.points[i].co = (float(x), float(y), float(z), 1.0)
+    cu.update_tag()
+
+
+def _shape_outline_remove(ob):
+    if ob is None:
+        return
+    cu = ob.data
+    try:
+        bpy.data.objects.remove(ob, do_unlink=True)
+    except Exception:  # noqa: BLE001
+        pass
+    if cu is not None and cu.users == 0:
+        try:
+            bpy.data.curves.remove(cu)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class CSTACK_OT_shape_cut(Operator):
+    """形状切割：在已生成的模型上拖拽调整矩形 / 圆形 / 心形大小并切割。
+
+    * 左键按住拖动 = 调整大小（矩形分别跟 x/y，圆 = 半径，心形 = 包围方框）；
+    * Shift + 左键拖动 = 平移形状中心（尺寸不变）；
+    * 右键 / 回车 = 应用切割（布尔求交 + 水密性 / 边框校验，失败自动回滚）；
+    * Esc = 取消，不改模型也不改原有形状参数。
+    所有形状被钳制在模型包围盒内（只能在模型范围内拖拽）。
+    """
+
+    bl_idname = "cstack.shape_cut"
+    bl_label = "形状切割"
+    bl_description = ("在已生成模型上拖拽调整矩形 / 圆形 / 心形大小并切割；"
+                      "切割后自动校验水密性与边框")
+    bl_options = {"REGISTER", "UNDO"}
+
+    # ---- 公共：找模型 / 写回状态 ----
+    def execute(self, context):
+        """无界面调用（后台/脚本）或从非 3D 视口触发：用已存形状参数直接切。"""
+        props = _props(context)
+        obj = _shape_cut_find_obj(context)
+        if obj is None:
+            props.status_text = I.t("还没有生成模型，请先点击“生成模型”。")
+            return _fail(self, I.t("形状切割"), props.status_text)
+        if obj.get("cstack_host_obj"):
+            props.status_text = I.t(
+                "当前模型已贴合给定载体：形状切割会与载体开槽形状不一致。"
+                "请先清除载体，或关闭贴合后重新生成再切割")
+            return _fail(self, I.t("形状切割"), props.status_text)
+        kind = str(props.shape_cut_kind)
+        try:
+            info = SC.apply_shape_cut(
+                obj, kind,
+                float(props.shape_cut_x), float(props.shape_cut_y),
+                float(props.shape_cut_w), float(props.shape_cut_h))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            props.status_text = I.t("形状切割失败：%s") % ("%s" % exc)
+            return _fail(self, I.t("形状切割失败"), "%s" % exc)
+        self._report(props, info)
+        _focus_object(obj)
+        return {"FINISHED"}
+
+    def _store_shape_props(self):
+        props = getattr(self, "_props", None)
+        if props is None:
+            return
+        try:
+            props.shape_cut_kind = self._kind
+            props.shape_cut_x = float(self._cx)
+            props.shape_cut_y = float(self._cy)
+            props.shape_cut_w = float(self._w)
+            props.shape_cut_h = float(self._h)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _report(self, props, info):
+        try:
+            props.shape_cut_x = float(info["center"][0])
+            props.shape_cut_y = float(info["center"][1])
+            props.shape_cut_w = float(info["size"][0])
+            props.shape_cut_h = float(info["size"][1])
+            props.shape_cut_kind = str(info["kind"])
+        except Exception:  # noqa: BLE001
+            pass
+        label = I.t(_SHAPE_CN.get(info["kind"], info["kind"]))
+        props.status_text = I.t("形状切割完成（%s %.1f × %.1f mm）") % (
+            label, float(info["size"][0]), float(info["size"][1]))
+        props.detail_text = I.t(
+            "✓ 网格检查通过：水密、无边界边、无非流形边、无零面积面。")
+        if info.get("border_ok"):
+            props.detail_text += "\n" + I.t(
+                "✓ 边框校验通过：切割轮廓闭合、侧壁整圈完整、厚度未变（%.2f mm）"
+            ) % float(info.get("thickness", 0.0))
+        st = info.get("stats") or {}
+        if st.get("pinch"):
+            props.detail_text += I.t(
+                "\n说明：另有 %d 条棱属于「同色台阶斜对角相碰」，不产生孔洞、"
+                "每色壳仍封闭，切片不受影响。") % int(st["pinch"])
+        if info.get("unresolved_faces"):
+            props.detail_text += "\n⚠ " + I.t(
+                "有 %d 个刀口面未能回填颜色，请检查模型") % int(
+                    info["unresolved_faces"])
+        props.detail_text += "\n" + I.t(
+            "切割后外形：%.1f × %.1f mm｜中心 (%.1f, %.1f)") % (
+            float(info["size"][0]), float(info["size"][1]),
+            float(info["center"][0]), float(info["center"][1]))
+
+    # ---- 3D 视口交互 ----
+    def invoke(self, context, event):
+        props = _props(context)
+        obj = _shape_cut_find_obj(context)
+        if obj is None:
+            props.status_text = I.t("还没有生成模型，请先点击“生成模型”。")
+            return _fail(self, I.t("形状切割"), props.status_text)
+        area = getattr(context, "area", None)
+        if (bpy.app.background or area is None
+                or getattr(area, "type", "") != "VIEW_3D"):
+            return self.execute(context)
+        try:
+            if obj.get("cstack_host_obj"):
+                raise ValueError(
+                    "当前模型已贴合给定载体：形状切割会与载体开槽形状不一致。"
+                    "请先清除载体，或关闭贴合后重新生成再切割")
+            bnd = SC.plate_bounds(obj)
+            bounds = (bnd[0], bnd[1], bnd[2], bnd[3])
+            kind = str(props.shape_cut_kind)
+            cx, cy, w, h = SC.initial_shape(
+                kind, props.shape_cut_x, props.shape_cut_y,
+                props.shape_cut_w, props.shape_cut_h, bounds)
+            self._props = props
+            self._obj = obj
+            self._area = area
+            self._kind = kind
+            self._bounds = bounds
+            self._cx, self._cy, self._w, self._h = cx, cy, w, h
+            self._orig = (kind, float(props.shape_cut_x),
+                          float(props.shape_cut_y),
+                          float(props.shape_cut_w),
+                          float(props.shape_cut_h))
+            self._z_plane = float(bnd[5]) + 0.30
+            self._drag = None
+            self._overlay = None
+            self._store_shape_props()
+            self._refresh_overlay()
+            context.window_manager.modal_handler_add(self)
+            self._set_bar(context)
+            area.tag_redraw()
+            return {"RUNNING_MODAL"}
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._cleanup(context, restore=True)
+            return _fail(self, I.t("形状切割"), "%s" % exc)
+
+    def _refresh_overlay(self):
+        poly = SC.shape_polygon(self._kind, self._cx, self._cy,
+                                self._w, self._h)
+        if getattr(self, "_overlay", None) is None:
+            self._overlay = _shape_outline_create(poly, self._z_plane)
+        else:
+            _shape_outline_update(self._overlay, poly, self._z_plane)
+
+    def _set_bar(self, context):
+        try:
+            msg = I.t(
+                "形状切割（%s %.1f × %.1f mm）：左键拖动调整大小 · "
+                "Shift+左键拖动移动 · 右键/回车应用 · Esc 取消") % (
+                I.t(_SHAPE_CN.get(self._kind, self._kind)),
+                self._w, self._h)
+            context.workspace.status_text_set(msg)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _cleanup(self, context, restore=False):
+        try:
+            _shape_outline_remove(getattr(self, "_overlay", None))
+        except Exception:  # noqa: BLE001
+            pass
+        self._overlay = None
+        props = getattr(self, "_props", None)
+        if restore and props is not None and hasattr(self, "_orig"):
+            try:
+                kind, x, y, w, h = self._orig
+                props.shape_cut_kind = kind
+                props.shape_cut_x = x
+                props.shape_cut_y = y
+                props.shape_cut_w = w
+                props.shape_cut_h = h
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            context.workspace.status_text_set(None)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _pointer_xy(self, context, event):
+        """鼠标 → 模型顶面上方 z_plane 平面上的 (x, y)。"""
+        area = getattr(self, "_area", None)
+        if area is None:
+            return None
+        region = None
+        for rg in area.regions:
+            if rg.type == "WINDOW":
+                region = rg
+                break
+        if region is None:
+            return None
+        rv3d = None
+        try:
+            for sp in area.spaces:
+                if sp.type == "VIEW_3D" and getattr(sp, "region_3d", None):
+                    rv3d = sp.region_3d
+                    break
+        except Exception:  # noqa: BLE001
+            rv3d = None
+        if rv3d is None:
+            return None
+        try:
+            from bpy_extras import view3d_utils
+            mx = float(event.mouse_region_x)
+            my = float(event.mouse_region_y)
+            origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, (mx, my))
+            vec = view3d_utils.region_2d_to_vector_3d(region, rv3d, (mx, my))
+        except Exception:  # noqa: BLE001
+            return None
+        if abs(float(vec.z)) < 1e-6:
+            return None
+        t = (float(self._z_plane) - float(origin.z)) / float(vec.z)
+        if t <= 0.0:
+            return None
+        p = origin + vec * t
+        return (float(p.x), float(p.y))
+
+    def _apply_drag(self, xy):
+        drag = getattr(self, "_drag", None)
+        if drag is None or xy is None:
+            return
+        mode, start = drag
+        if mode == "move":
+            sx, sy, scx, scy, sw, sh = start
+            cx = scx + (xy[0] - sx)
+            cy = scy + (xy[1] - sy)
+            cx, cy, w, h = SC.clamp_shape(self._kind, cx, cy, sw, sh,
+                                          self._bounds)
+        else:
+            cx, cy, w, h = SC.shape_from_pointer(
+                self._kind, self._cx, self._cy, xy[0], xy[1], self._bounds)
+        self._cx, self._cy, self._w, self._h = cx, cy, w, h
+        self._store_shape_props()
+        self._refresh_overlay()
+
+    def _confirm(self, context):
+        props = self._props
+        try:
+            info = SC.apply_shape_cut(
+                self._obj, self._kind, self._cx, self._cy, self._w, self._h)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            try:
+                props.status_text = I.t("形状切割失败：%s") % ("%s" % exc)
+            except Exception:  # noqa: BLE001
+                pass
+            self._cleanup(context, restore=False)
+            _fail(self, I.t("形状切割失败"), "%s" % exc)
+            return False
+        self._report(props, info)
+        self._cleanup(context, restore=False)
+        return True
+
+    def modal(self, context, event):
+        try:
+            area = getattr(self, "_area", None)
+            if area is None or getattr(area, "type", "") != "VIEW_3D":
+                self._cleanup(context, restore=True)
+                return {"FINISHED"}
+            et = event.type
+            if et == "MOUSEMOVE":
+                if getattr(self, "_drag", None) is not None:
+                    self._apply_drag(self._pointer_xy(context, event))
+                    self._set_bar(context)
+                    _shape_cut_redraw(area)
+                return {"RUNNING_MODAL"}
+            if et == "LEFTMOUSE" and event.value == "PRESS":
+                xy = self._pointer_xy(context, event)
+                if xy is not None:
+                    if getattr(event, "shift", False):
+                        self._drag = ("move", (xy[0], xy[1],
+                                               self._cx, self._cy,
+                                               self._w, self._h))
+                    else:
+                        self._drag = ("resize", (xy[0], xy[1],
+                                                 self._cx, self._cy,
+                                                 self._w, self._h))
+                return {"RUNNING_MODAL"}
+            if et == "LEFTMOUSE" and event.value == "RELEASE":
+                self._drag = None
+                return {"RUNNING_MODAL"}
+            if et == "RIGHTMOUSE" and event.value == "PRESS":
+                return ({"FINISHED"} if self._confirm(context)
+                        else {"CANCELLED"})
+            if et in {"RET", "NUMPAD_ENTER"} and event.value == "PRESS":
+                return ({"FINISHED"} if self._confirm(context)
+                        else {"CANCELLED"})
+            if et == "ESC" and event.value == "PRESS":
+                props = getattr(self, "_props", None)
+                self._cleanup(context, restore=True)
+                if props is not None:
+                    try:
+                        props.status_text = I.t("已取消形状切割（未改动模型）")
+                    except Exception:  # noqa: BLE001
+                        pass
+                return {"FINISHED"}
+            if et in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE",
+                      "TRACKPADPAN", "TRACKPADZOOM"}:
+                return {"RUNNING_MODAL"}
+            return {"PASS_THROUGH"}
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            try:
+                self._cleanup(context, restore=True)
+            except Exception:  # noqa: BLE001
+                pass
+            return {"FINISHED"}
+
+
+def _shape_cut_redraw(area):
+    try:
+        area.tag_redraw()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------------------------------------------------------------------------
 # 对齐喷嘴（v1.7.4：拆成 0.2 / 0.4 两档）
 # ---------------------------------------------------------------------------
 class _AlignNozzleBase(Operator):
@@ -2601,6 +3065,8 @@ classes = (
     CSTACK_OT_matte_clear,
     CSTACK_OT_matte_brush,
     CSTACK_OT_analyze,
+    CSTACK_OT_host_import,
+    CSTACK_OT_host_clear,
     CSTACK_OT_generate,
     CSTACK_OT_export,
     CSTACK_OT_generate_and_export,
@@ -2608,6 +3074,7 @@ classes = (
     CSTACK_OT_report,
     CSTACK_OT_clear,
     CSTACK_OT_lanyard,
+    CSTACK_OT_shape_cut,
     CSTACK_OT_align_nozzle,
     CSTACK_OT_align_nozzle_n02,
 )
@@ -2629,6 +3096,8 @@ _OP_L10N = {
     "cstack.crop_preview": ("生成预览图",
                             "生成裁边后的照片预览图；在图像编辑器里拖动可框选保留区域、松开即裁切"),
     "cstack.analyze": ("分析图片配色", "统计图片的颜色构成，推荐用哪几种颜色参与配色，并显示各色用量占比"),
+    "cstack.host_import": ("导入模型", "导入给定的平面模型（STL / OBJ）作为贴合载体"),
+    "cstack.host_clear": ("清除模型", "清除已导入的载体模型与贴合设置"),
     "cstack.generate": ("生成模型", "读取图片，分析颜色，按叠色原理生成可打印的 3D 模型"),
     "cstack.export": ("导出可打印文件", "把生成的模型导出为 3MF / OBJ"),
     "cstack.generate_and_export": ("一键生成并导出", "分析图片 → 建模 → 直接导出为可打印文件"),
@@ -2636,6 +3105,9 @@ _OP_L10N = {
     "cstack.report": ("查看模型质量报告", "查看当前生成模型的水密性、非流形与零面积面检查结果"),
     "cstack.clear": ("清除所有生成结果", "删除插件此前生成的所有模型对象（图片与材质保留）"),
     "cstack.lanyard": ("生成挂绳孔", "在已生成的模型上直接添加挂绳孔（使用下方设置的半径与厚度）"),
+    "cstack.shape_cut": ("形状切割",
+                         "在已生成模型上拖拽调整矩形 / 圆形 / 心形大小并切割；"
+                         "切割后自动校验水密性与边框"),
 }
 _OP_BY_ID = {cls.bl_idname: cls for cls in classes}
 

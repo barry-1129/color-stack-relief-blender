@@ -10,7 +10,7 @@
 bl_info = {
     "name": "叠色浮雕工坊 ColorStack Relief",
     "author": "barry / 尼罗河的泥螺",
-    "version": (1, 1, 0),
+    "version": (1, 2, 2),
     "blender": (4, 2, 0),
     "location": "3D 视图 > 侧栏(N) > 叠色浮雕",
     "description": "导入图片，按品红/黄/天蓝/白叠色原理自动建模，导出可打印 3MF 与 OBJ",

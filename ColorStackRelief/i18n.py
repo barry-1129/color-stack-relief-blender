@@ -41,13 +41,13 @@ _ZH2EN = {
     # ---- v1.0.26：第 2 步改名「图片预处理」----
     "第 2 步 · 图片预处理": "Step 2 · Image Preprocessing",
     "先在第 1 步载入照片，再来处理图片":
-        "Load a photo in Step 1 first, then process it here",
+        "Load a photo in Step 1 first",
     "从左侧裁掉的比例（占原图宽度）。预览图框选写入，也可手动微调":
         "Fraction cut from the left edge (of the original width). Set by "
         "preview selection; you can also adjust it by hand",
-    "自动抠图": "Auto Cutout",
+    "自动抠图": "Auto Cut",
     "画笔修补": "Brush Fix",
-    "清除抠图": "Clear Cutout",
+    "清除抠图": "Clear Cut",
     "自动识别并去掉背景，只保留主体（之后可用画笔修补）":
         "Detect and remove the background, keeping only the subject "
         "(refine with Brush Fix)",
@@ -66,14 +66,12 @@ _ZH2EN = {
         "Left-drag = erase background · Shift+left-drag = restore subject · "
         "wheel = zoom · right-drag = pan · 1/2/3 = brush size · Enter to finish",
     "抠图生效：保留主体 %.0f%%（背景不建模）":
-        "Cutout active: keeping %.0f%% of the subject (background not modeled)",
+        "Cutout: %.0f%% kept (no bg)",
     "「画笔修补」里左键擦背景、Shift+左键刷回主体":
-        "In Brush Fix, left-drag erases background and Shift+left-drag "
-        "restores the subject",
+        "Brush Fix: erase; Shift restores",
     "自动抠图：只保留主体，背景不建模（异形板）":
-        "Auto Cutout: keep only the subject; background is left unmodeled "
-        "(shaped plate)",
-    "自动抠图失败": "Auto Cutout Failed",
+        "Auto Cut: subject only (no bg)",
+    "自动抠图失败": "Auto Cut Failed",
     "没找到可剥的纯色背景（保留 %.0f%%）；可用「画笔修补」手动擦掉背景":
         "No removable flat background found (%.0f%% kept); "
         "erase it manually with Brush Fix",
@@ -94,7 +92,7 @@ _ZH2EN = {
         "Brush fix done: %.0f%% of the subject kept",
     "抠图蒙版": "Cutout Mask",
     "主体蒙版数据（白=保留）。由「自动抠图」写入，可用画笔修补":
-        "Subject mask data (white = keep). Written by Auto Cutout; "
+        "Subject mask data (white = keep). Written by Auto Cut; "
         "refine with Brush Fix",
     "蒙版宽": "Mask Width",
     "蒙版高": "Mask Height",
@@ -107,19 +105,19 @@ _ZH2EN = {
     "清除勾线": "Clear Outline",
     "手动勾画的主体轮廓数据（勾线内=主体）。由「主体勾线」写入，「自动抠图」按它约束剥色范围":
         "Hand-drawn subject outline data (inside = subject). Written by "
-        "Subject Outline; Auto Cutout peels only within it",
+        "Subject Outline; Auto Cut peels only within it",
     "勾线宽": "Outline Width",
     "勾线高": "Outline Height",
     "已勾画主体轮廓": "Subject Outlined",
     "打开时「自动抠图」只保留勾线内的内容（勾线外一律判背景）":
-        "When on, Auto Cutout keeps only what is inside the outline "
+        "When on, Auto Cut keeps only what is inside the outline "
         "(everything outside is treated as background)",
     "在预览图上逐点勾出主体轮廓（左键加顶点，回车或右键单击闭合）；「自动抠图」将只保留勾线内的内容，勾线外一律判背景":
         "Trace the subject outline on the preview point by point "
         "(left-click adds a vertex, Enter or right-click closes); Auto "
         "Cutout will keep only what is inside the outline",
     "清除手动勾画的主体轮廓，自动抠图恢复从图像四周剥色":
-        "Clear the hand-drawn subject outline; Auto Cutout returns to "
+        "Clear the hand-drawn subject outline; Auto Cut returns to "
         "peeling from the image border",
     "请在 Blender 界面里点「主体勾线」，在预览图上勾画轮廓。":
         "Click Subject Outline in the Blender UI and trace the outline on "
@@ -134,7 +132,7 @@ _ZH2EN = {
     "勾线区域太小，请勾住整个主体后再闭合":
         "Outlined area is too small; enclose the whole subject before closing",
     "勾线完成：主体轮廓占 %.0f%%；点「自动抠图」将只保留勾线内的内容":
-        "Outline saved: %.0f%% of the image enclosed; click Auto Cutout to "
+        "Outline saved: %.0f%% of the image enclosed; click Auto Cut to "
         "keep only what is inside the outline",
     "已取消勾线（未保存）": "Outline cancelled (nothing saved)",
     "勾线保存失败：%s": "Failed to save the outline: %s",
@@ -145,9 +143,9 @@ _ZH2EN = {
         "No removable flat background inside the outline (%.0f%% kept); "
         "everything outside was removed — refine with Brush Fix",
     "已勾线：自动抠图将只保留勾线内的内容":
-        "Outline active: Auto Cutout will keep only what is inside it",
+        "Outline on: keep inside only",
     "已清除勾线：自动抠图恢复常规剥色":
-        "Outline cleared: Auto Cutout returns to normal peeling",
+        "Outline cleared: Auto Cut returns to normal peeling",
     "暗色区域 = 勾线外，将被删除（勾漏了就补点）":
         "Shaded area = outside the outline and will be removed "
         "(add vertices if a part is missed)",
@@ -197,11 +195,14 @@ _ZH2EN = {
         "Use it when the text comes out mirrored or you want the back to "
         "mirror the front",
     "未选：反面是平的（只打背板，不刻图案）":
-        "Not set: back stays flat (plate only)",
+        "Not set: back stays flat\n"
+        "(plate only, no engraving)",
     "红色": "Red",
     "蓝色": "Blue",
     "明信片浮雕：正面叠色浮雕（明暗→起伏、柱顶混色），反面单色凹刻":
-        "Relief postcard: stacked relief on the front, single-color engraved back",
+        "Relief postcard: stacked relief\n"
+        "on the front, single-color\n"
+        "engraved back",
     # ---- v1.23.0 新参数 ----
     "模型精细度": "Model Detail",
     "混色色组": "Color Group",
@@ -243,7 +244,8 @@ _ZH2EN = {
         "Single-sided stack: %d colour films on the front, a 0.40mm white "
         "base (exactly four white layers) underneath, plain white back",
     "层数固定，不用你算；每格只叠一种组合，不撒彩点":
-        "Layer count is fixed; one stack per cell, no colour speckles",
+        "Layer count is fixed; one stack\n"
+        "per cell, no colour speckles",
     "青色": "Cyan",
     "红色": "Red",
     "绿色": "Green",
@@ -255,7 +257,8 @@ _ZH2EN = {
     "8 色 MAX": "8-color MAX",
     "⚠ 运行的仍是旧版 v%s！": "⚠ Still running old v%s!",
     "请完全退出并重启 Blender，新版本才生效":
-        "Please fully quit and restart Blender for the new version to apply",
+        "Please fully quit and restart\n"
+        "Blender to apply the new version",
 
     # ---- 第 1 步 ----
     "当前：%s（%d × %d）": "Current: %s (%d × %d)",
@@ -265,24 +268,30 @@ _ZH2EN = {
 
     # ---- 参数与质量 ----
     "颜色所见即所得：预览就是实物，不做混色推算":
-        "What you see is what prints: no color-mixing model involved",
+        "What you see is what prints:\n"
+        "no color-mixing model involved",
     "颜色来源": "Color Source",
     "底板色": "Base Color",
     "分析色块与全色域": "Analyze Blocks & Gamut",
     "顶面全平（等高），一个色块就是一块材质区域":
-        "Flat top (uniform height): one block = one material region",
+        "Flat top (uniform height): one\n"
+        "block = one material region",
     "预览图上的颜色就是实物会打出来的颜色":
-        "Preview colors are exactly what will print",
+        "Preview colors are exactly what\n"
+        "will print",
     "色块数 = 耗材卷数 = 换色次数量级":
-        "Color blocks = spools = order of magnitude of filament changes",
+        "Color blocks = spools ≈\n"
+        "number of filament changes",
     "尚未生成": "Nothing generated yet",
     "分辨率越高，细节越高；生成模型时耗费更多的时间和系统内存":
         "Higher resolution means finer detail, but generation takes more time "
         "and system memory",
     "最近邻：细线/纯色块保得住，照片会有边缘毛刺":
-        "Nearest: keeps thin lines / solid patches; photos get edge jaggies",
+        "Nearest: keeps thin lines / solid\n"
+        "blocks; photos get edge jaggies",
     "面积平均：一格取整块平均，接近人眼观感":
-        "Area average: per-cell mean, close to what the eye sees",
+        "Area average: per-cell mean,\n"
+        "close to what the eye sees",
     "0.2 喷嘴": "0.2 Nozzle",
     "0.4 喷嘴": "0.4 Nozzle",
     "质量等级": "Quality Level",
@@ -311,7 +320,8 @@ _ZH2EN = {
         "Note: colour dots were padded to one extrusion line (%.2f mm); for "
         "finer detail enlarge the model or switch to a 0.2 mm nozzle (%.2f mm line).",
     "整块上色：一块区域只叠一种颜色，不撒碎点":
-        "Solid blocks: one stack per region, no speckle",
+        "Solid blocks: one stack per\n"
+        "region, no speckle",
     # ---- v1.32.0 竖墙颜色 / 挂绳孔自检 ----
     "侧面跟着自己的颜色": "Sides take their own colour",
     "浮雕起伏的侧面（高低落差那一面）用这块图案自己的颜色，"
@@ -324,17 +334,21 @@ _ZH2EN = {
         "lines; it saves 2-4 filament changes per layer, so less material "
         "and time.",
     "竖墙用图案自己的颜色（落差处不再露白）":
-        "Vertical faces use their own colour (no white at the steps)",
+        "Vertical faces use their own\n"
+        "colour (no white at the steps)",
     "代价：每层可能换 2~4 次料，耗材与时间会增加":
-        "Cost: 2-4 filament changes per layer — more material and time",
+        "Cost: 2-4 filament changes per\n"
+        "layer — more material and time",
     "竖墙用底板白：省料，但落差处会露白条":
-        "Vertical faces stay white: cheaper, but steps show white stripes",
+        "Vertical faces stay white:\n"
+        "cheaper, but steps show stripes",
     "✓ 挂绳孔已贯通（射线穿过孔心无阻挡）":
         "Lanyard hole is through (a ray passes the centre unobstructed)",
     "⚠ 挂绳孔可能被堵：射线穿过孔心时打到了实体":
         "Lanyard hole may be blocked: a ray through the centre hit solid",
     "网点混色：相邻点交错叠色，近看是密集色点":
-        "Halftone: neighbouring pixels differ; dense dots up close",
+        "Halftone mixing: adjacent pixels\n"
+        "differ; dense dots up close",
     "同一片区域里的颜色怎么落到点上：\n"
     "整块上色 = 一块区域只叠一种颜色，边界清楚、不撒碎点；"
     "近看是干净的色块，最接近实拍的干净观感。推荐。\n"
@@ -521,15 +535,18 @@ _ZH2EN = {
     # ---- v1.38.0 拓竹模式 ----
     "拓竹模式": "Bambu Mode",
     "✓ 已启用：按颜色拆部件，拓竹打开即带耗材与参数":
-        "On: split by color; Bambu Studio opens with filaments and settings",
+        "On: split by color; Bambu Studio\n"
+        "opens with filaments and settings",
     "已关闭：只输出几何与颜色，不调耗材、不调切片参数":
-        "Off: geometry and colors only — no filament or slicer settings",
+        "Off: geometry and colors only —\n"
+        "no filament or slicer settings",
     "耗材槽顺序：%s": "Filament slot order: %s",
     "层高": "Layer Height",
     "墙层数": "Wall Loops",
     "擦料塔": "Prime Tower",
     "切片器会用它自己的预设；多色需你自己分配耗材":
-        "The slicer uses its own presets; you assign filaments yourself",
+        "The slicer uses its own presets;\n"
+        "assign filaments yourself",
     # v1.0.15：墙层数旋钮删除，报告不再提"墙 N 圈"
     "拓竹模式：开 — %d 个颜色部件，每个绑一个耗材槽；"
     "层高 %s mm 等固定参数已写入；墙圈数用切片器预设":
@@ -592,9 +609,9 @@ _ZH2EN = {
         "protruding past the top edge, fused into the model, with the ring "
         "bottom flush with the relief base; Internal = a vertical through-hole "
         "drilled inside. Inner/Outer/Thickness可调 below",
-    "3MF / OBJ 的保存位置。留空则导出时落到桌面「叠色浮雕工坊文件夹」并自动创建":
-        "Where 3MF / OBJ are saved. If left empty, export falls back to the "
-        "desktop 'ColorStack Relief' folder (auto-created)",
+    "3MF / OBJ 的保存位置。留空则导出时落到 D 盘「AI项目文件夹\\叠色浮雕」并自动创建":
+        "Where 3MF / OBJ are saved. If left empty, export falls back to "
+        "D:\\AI项目文件夹\\叠色浮雕 (auto-created)",
     "导出文件的基础名（不含扩展名）。留空则使用默认名":
         "Base filename for exports (no extension). Uses the default name if empty",
 
@@ -705,9 +722,11 @@ _ZH2EN = {
     # ---- v1.0.6：双面卡改为每面固定 6 层 ----
     "双面平板：每面固定 6 层，两面同图，表面平整；白色可以叠在颜色外层，"
     "浅色更准":
-        "Dual-side flat stack: 6 fixed layers per side, same image both faces, "
-        "perfectly flat; white can go outside the color films for accurate pale "
-        "tones",
+        "Dual-side flat stack: 6 fixed\n"
+        "layers per side, same image on\n"
+        "both faces, perfectly flat; white\n"
+        "can sit outside the color films\n"
+        "for accurate pale tones",
     # ---- v1.0.13：颜色层总数 = 色膜 + 真起伏（用户口径）----
     "正面 %.2f（共 %d 层：色膜 %d 层 %.2f + 起伏 %d 层 %.2f，无白底板）＋ 反面白 %.2f（%d 层）｜ 整件 %.2f mm":
         "Front %.2f (%d layers: %d film %.2f + %d relief %.2f, no white base) "
@@ -736,7 +755,8 @@ _ZH2EN = {
     "%s ｜ %d 个色块 ｜ 小于 %.1fmm 的碎斑并入旁边":
         "%s | %d color blocks | specks under %.1f mm merged away",
     "色块数 ≈ 彩色耗材卷数；档位越高越像原图、越费料":
-        "Block count ≈ number of color spools; higher levels look closer to the "
+        "Block count ≈ color spools;\n"
+        "higher levels look closer to the\n"
         "photo and use more material",
     "%s ｜ 换色约 %d 次 ｜ 平均色差 ΔE≈%.0f":
         "%s | about %d color changes | average ΔE≈%.0f",
@@ -749,7 +769,8 @@ _ZH2EN = {
         "Solid blocks: one cell per block; lines under %.2f mm merge into the "
         "neighbouring color",
     "网点混色：相邻点交错叠色，近看是颗粒":
-        "Halftone mixing: adjacent dots alternate stacks; grainy up close",
+        "Halftone mixing: adjacent dots\n"
+        "alternate stacks; grainy up close",
     "图片最长边采成多少个格子 —— 格子越密细节越多，"
     "面数和生成时间按平方增长。\n"
     "但颜色能细到多少由喷嘴决定：0.4 喷嘴一条挤出线"
@@ -772,8 +793,9 @@ _ZH2EN = {
     "外框层数": "Rim layers",
     "混色模型：叠层混色（固定）": "Mixing model: stacked films (fixed)",
     "底板固定白色（与色膜分成两个对象，切片时可单独改色）":
-        "The base is fixed white (a separate object from the colour films, so "
-        "you can recolour it in the slicer)",
+        "Base is fixed white (separate\n"
+        "object from the color films, so\n"
+        "you can recolor it in the slicer)",
     # ---- v1.0.19（用户 2026-11-28）：「模型与尺寸」改成先参数后说明 ----
     "最长边 %.2f mm（设定 %.2f ＋ 外框 2×%.2f）":
         "Longest edge %.2f mm (set %.2f + rim 2×%.2f)",
@@ -789,32 +811,47 @@ _ZH2EN = {
     "叠色层 %.2f": "%.2f mm stacked layers",
     "正面 %.2f ＋ 反面白 %.2f": "front %.2f + white back %.2f",
     "正反两种厚度在上面分开设；反面图案另选一张图":
-        "Set the front and back thickness separately above; pick another image "
-        "for the back pattern",
+        "Set front and back thickness\n"
+        "separately above; pick another\n"
+        "image for the back pattern",
     # ---- v1.0.15（用户 2026-11-20）----
     "按色板：用标定板实拍反解的颜料参数":
-        "Calibrated: pigment parameters back-solved from the printed swatch",
+        "Calibrated: pigment parameters\n"
+        "back-solved from printed swatch",
     "按色板计算": "Calibrated",
     "按理论计算": "Theoretical",
     "整块上色": "Solid blocks",
     # ---- v1.0.17（用户 2026-11-22）：补齐 v1.0.14/15 改写后漏译的面板与悬停文案 ----
     '从磁盘载入明信片反面的图片': "Load the back-side image from disk",
-    '全色平板：照片聚成 N 个色块，每块直接上色，顶面全平': "Full-color flat: the photo is clustered into N color blocks, each painted directly; the top stays flat",
-    '叠色浮雕：明暗变成高低起伏，顶面按颜色抖动混色': "Stacked relief: brightness becomes height, and the top surface mixes colors by dithering",
+    '全色平板：照片聚成 N 个色块，每块直接上色，顶面全平': "Full-color flat: the photo is\n"
+        "clustered into N color blocks,\n"
+        "each painted directly; flat top",
+    '叠色浮雕：明暗变成高低起伏，顶面按颜色抖动混色': "Stacked relief: brightness becomes\n"
+        "height, and the top surface mixes\n"
+        "colors by dithering",
     '导出设置（3MF / OBJ）': "Export settings (3MF / OBJ)",
     '底板色：%s': "Base color: %s",
     '开启后：3MF 按颜色拆成独立部件，每个部件绑定一个耗材槽，并把下面的切片参数写进文件 —— 拓竹打开就能直接切片。\n关闭后：3MF 只带几何与颜色，不写耗材分配、不写切片参数，切片器完全用它自己的预设（多色需要你自己分配耗材）': "On: the 3MF is split into one part per color, each bound to a filament slot, with the slicer settings below written into the file — Bambu Studio can slice it right away.\nOff: the 3MF carries geometry and colors only — no filament assignment, no slicer settings; the slicer uses its own preset (you assign filaments yourself for multi-color)",
-    '挂绳孔（默认放在模型上部）': "Lanyard hole (placed at the top of the model by default)",
-    '按理论：直接用上面这几个颜色算，不做实测校正': "Theoretical: use the colors above as-is, with no measured correction",
+    '挂绳孔（默认放在模型上部）': "Lanyard hole (placed at the\n"
+        "top of the model by default)",
+    '按理论：直接用上面这几个颜色算，不做实测校正': "Theoretical: uses the colors\n"
+        "above as-is, with no measured\n"
+        "correction",
     '按色板计算：用打印出来的标定板实拍反解参数，跟手上这批耗材最接近（推荐）。\n按理论计算：完全按上面色组给定的颜色做理想减色叠加，不套用任何实拍修正 —— 换色组或改色值都能算，但与实物的偏差没有校正。': "Calibrated: back-solve the pigment parameters from photos of the printed swatch — closest to the filament you actually have.\nTheoretical: ideal subtractive stacking of the colors above with no measured correction — works for any color set or custom values, but is not calibrated against the real print.",
-    '换了色组或改了色值也能算，但跟实物的偏差没有校正': "Works for any color set or custom values, but is not calibrated against the real print",
+    '换了色组或改了色值也能算，但跟实物的偏差没有校正': "Works for any color set or\n"
+        "custom values, but not calibrated\n"
+        "against the real print",
     '明信片反面文字/图案刻下去的最大深度。越深摸起来越明显、侧光下越清楚；但每加深 0.1mm，整件就要多 0.1mm 背板，太深会让正面起伏变薄': "Maximum depth of the text/pattern engraved into the back. Deeper feels more pronounced and reads better in raking light; every extra 0.1 mm also adds 0.1 mm to the plate, and too deep leaves less room for the front relief",
     '明信片正面这一层的总厚（柱顶色膜 + 能上下起伏的层）。反面已经是白板，所以正面不再垫白底板。越厚起伏越大、画面越有立体感，也越费料和时间；1.2mm 只有色膜（平板），3mm 有 1.8mm 落差': "Total thickness of the front side (color films on the pillar tops plus the layers available for relief). The back is already a white plate, so the front needs no white under-layer. Thicker means deeper relief and more presence, at the cost of filament and time; 1.2 mm is films only (flat), 3 mm gives 1.8 mm of relief",
     '明信片浮雕的反面图案（文字/邮戳/二维码等）。越暗的地方刻得越深；留空则背面是平的': "Artwork for the back of the postcard relief (text / postmark / QR code). Darker areas are engraved deeper; leave it empty for a flat back",
     '模型四周的物理外框层数：每层 0.40mm。\n1 层 = 0.40mm，2 层 = 0.80mm，0 = 不加外框。\n成品最长边 = 最长边尺寸 + 2×层数×0.40mm。\n（这是模型外框，不是切片器里的墙圈数）': "Physical rim around the model, 0.40 mm per layer.\n1 layer = 0.40 mm, 2 layers = 0.80 mm, 0 = no rim.\nFinal longest edge = size + 2 × layers × 0.40 mm.\n(This is the model rim, not the slicer's wall loops)",
     '混色色组：%s，固定 %d 卷耗材': "Color set: %s, fixed %d spools",
-    '画面自动聚成 N 个色块，每个色块用一卷对应颜色的耗材平打，不做混色推算': "The picture is clustered into N color blocks; each block is printed flat with one matching spool, no mixing involved",
-    '碎色斑由质量档位里的「最小色块」自动合并': "Speckles are merged via \"Min block\" in the quality level",
+    '画面自动聚成 N 个色块，每个色块用一卷对应颜色的耗材平打，不做混色推算': "The picture is clustered into N\n"
+        "color blocks; each block is\n"
+        "printed flat with one matching\n"
+        "spool, no mixing involved",
+    '碎色斑由质量档位里的「最小色块」自动合并': "Speckles are merged via\n"
+        "\"Min block\" in the quality level",
     '色组由你选定：买了几卷什么色，就按那几卷算': "You pick the set: whatever spools you bought is what gets used",
     '计算依据': "Calculation basis",
     '这 %d 卷：%s': "These %d spools: %s",
@@ -846,18 +883,17 @@ _ZH2EN = {
         "Show the four trim sliders to correct the automatic result",
     "去边框": "Trim border",
     "已裁 上%.1f%% 下%.1f%% 左%.1f%% 右%.1f%% ｜ 剩 %d × %d":
-        "Trimmed top %.1f%% bottom %.1f%% left %.1f%% right %.1f%% "
-        "| %d × %d left",
+        "Trimmed T%.1f%% B%.1f%% L%.1f%% R%.1f%% | %d×%d",
     # ---- v1.0.21：预处理（去边框）预览图 + 预览图上框选裁切 ----
     "裁边预览图": "Trimmed Preview",
     "去边框后生成的裁边预览图（在图像编辑器里查看）":
         "Preview image after border trimming (view in the Image Editor)",
-    "生成预览图": "Generate Preview",
+    "生成预览图": "Make Preview",
     "生成裁边后的照片预览图；在图像编辑器里拖动可框选保留区域、松开即裁切":
         "Generate a trimmed preview in the Image Editor; drag on it to pick "
         "the area to keep and release to trim",
     "预览图里拖动可框选保留区域，松开即裁切":
-        "Drag on the preview to pick the area to keep; release to trim",
+        "Drag a box; release crops",
     "生成预览图失败": "Preview Failed",
     "请先在第 1 步载入图片。": "Load an image in Step 1 first.",
     "已生成预览图：%s（在图像编辑器里查看）":
@@ -868,6 +904,145 @@ _ZH2EN = {
     " ｜ 可继续拖框 · 滚轮缩放 · 右键拖动平移 · 回车返回":
         " | Drag again to re-trim · wheel zoom · right-drag pan · "
         "Enter to return",
+    # ---- v1.2.0：给定模型贴合（导入载体 / 嵌入齐平 / 外凸）----
+    "给定模型贴合（可选）": "Host Model Fit (optional)",
+    "贴合到给定模型": "Fit to Host Model",
+    "打开后，生成时把叠色平板贴到导入的载体模型上，导出时载体一起输出":
+        "When on, generation places the color stack plate onto the imported "
+        "host model and export includes the host",
+    "载体模型文件": "Host model file",
+    "STL / OBJ 模型文件（平面模型：顶面须为水平平面）":
+        "STL / OBJ model file (flat model: top face must be horizontal)",
+    "嵌入（开槽齐平）": "Embed (flush slot)",
+    "打开：在载体顶面开槽，叠色板嵌入后与顶面齐平；关闭：不开槽，叠色板直接凸出在顶面上":
+        "On: cut a slot in the host top face so the plate sits flush. "
+        "Off: no slot, the plate sits raised on the top face",
+    "外凸（不开槽）": "Raised (no slot)",
+    "照片中心 X 偏移 (mm)": "Photo center X offset (mm)",
+    "照片区域中心相对载体顶面中心的 X 偏移":
+        "X offset of the photo area center from the host top-face center",
+    "照片中心 Y 偏移 (mm)": "Photo center Y offset (mm)",
+    "照片区域中心相对载体顶面中心的 Y 偏移":
+        "Y offset of the photo area center from the host top-face center",
+    "载体信息": "Host info",
+    "导入载体后显示的尺寸与顶面信息":
+        "Size and top-face info shown after importing the host",
+    "导入模型": "Import Model",
+    "导入给定的平面模型（STL / OBJ）作为贴合载体":
+        "Import a flat model (STL / OBJ) as the fit host",
+    "清除模型": "Clear Model",
+    "清除已导入的载体模型与贴合设置":
+        "Clear the imported host model and fit settings",
+    "导入模型失败": "Model Import Failed",
+    "请选择模型文件。": "Please choose a model file.",
+    "已导入载体：%s": "Host imported: %s",
+    "已清除载体模型。": "Host model cleared.",
+    "嵌入（开槽齐平，槽深 %.2f mm）": "Embedded (flush slot, %.2f mm deep)",
+    "已贴合载体：%s｜板厚 %.2f mm｜顶面 Z=%.2f mm":
+        "Fitted to host: %s | plate %.2f mm thick | top Z=%.2f mm",
+    "照片大小沿用「模型与尺寸」的成品尺寸（含外框）":
+        "Photo size follows Model & Size",
+    # ---- v1.2.1：后处理形状切割（矩形 / 圆形 / 心形）----
+    "矩形": "Rectangle",
+    "圆形": "Circle",
+    "心形": "Heart",
+    "按矩形轮廓裁切模型": "Cut the model to a rectangular outline",
+    "按圆形轮廓裁切模型": "Cut the model to a circular outline",
+    "按心形轮廓裁切模型": "Cut the model to a heart outline",
+    "形状": "Shape",
+    "形状切割使用的轮廓：矩形 / 圆形 / 心形":
+        "Outline used for the shape cut: rectangle / circle / heart",
+    "形状中心 X (mm)": "Shape center X (mm)",
+    "形状中心在模型坐标系里的 X（在模型上拖拽后写入）":
+        "X of the shape center in model coordinates (written after dragging "
+        "on the model)",
+    "形状中心 Y (mm)": "Shape center Y (mm)",
+    "形状中心在模型坐标系里的 Y（在模型上拖拽后写入）":
+        "Y of the shape center in model coordinates (written after dragging "
+        "on the model)",
+    "形状宽 (mm)": "Shape width (mm)",
+    "轮廓宽度（圆形 / 心形宽高相等；在模型上拖拽后写入）":
+        "Outline width (circle / heart keep width == height; written after "
+        "dragging on the model)",
+    "形状高 (mm)": "Shape height (mm)",
+    "轮廓高度（圆形 / 心形宽高相等；在模型上拖拽后写入）":
+        "Outline height (circle / heart keep width == height; written after "
+        "dragging on the model)",
+    "形状切割": "Cut to Shape",
+    "在已生成模型上拖拽调整矩形 / 圆形 / 心形大小并切割；切割后自动校验水密性与边框":
+        "Drag on the generated model to resize a rectangle / circle / heart "
+        "and cut; watertightness and border are validated afterwards",
+    "当前模型已贴合给定载体：形状切割会与载体开槽形状不一致。请先清除载体，或关闭贴合后重新生成再切割":
+        "This model is fitted to a host: a shape cut would not match the "
+        "host slot. Clear the host, or turn off fitting and regenerate "
+        "before cutting",
+    "形状切割失败": "Shape Cut Failed",
+    "形状切割失败：%s": "Shape cut failed: %s",
+    "形状切割完成（%s %.1f × %.1f mm）":
+        "Shape cut done (%s %.1f × %.1f mm)",
+    "✓ 边框校验通过：切割轮廓闭合、侧壁整圈完整、厚度未变（%.2f mm）":
+        "✓ Border check passed: closed outline, complete perimeter wall, "
+        "unchanged thickness (%.2f mm)",
+    "有 %d 个刀口面未能回填颜色，请检查模型":
+        "%d cut faces could not be assigned a color; please check the model",
+    "切割后外形：%.1f × %.1f mm｜中心 (%.1f, %.1f)":
+        "Cut outline: %.1f × %.1f mm | center (%.1f, %.1f)",
+    "形状切割（%s %.1f × %.1f mm）：左键拖动调整大小 · Shift+左键拖动移动 · 右键/回车应用 · Esc 取消":
+        "Shape cut (%s %.1f × %.1f mm): left-drag to resize · Shift+left-drag "
+        "to move · right-click/Enter to apply · Esc to cancel",
+    "已取消形状切割（未改动模型）":
+        "Shape cut cancelled (model unchanged)",
+    "形状切割（矩形 / 圆形 / 心形）":
+        "Shape Cut (rect / circle / heart)",
+    "当前形状：%s %.1f × %.1f mm": "Shape: %s %.1f × %.1f mm",
+    "形状大小只在生成的模型上拖拽调整":
+        "Resize by dragging on the model",
+    "在模型上拖拽调整并切割": "Drag on Model & Cut",
+    "左键拖动调大小 · Shift+拖动移动 · 右键/回车切割":
+        "Drag resize · Shift move · Enter cut",
+    # ---- v1.2.2：贴合 / 形状切割的报错文案（核心模块经 i18n 抛出）----
+    "STL 文件里没有三角面（可能是空文件或格式不受支持）":
+        "STL file has no triangles (empty or unsupported format)",
+    "OBJ 面索引越界：%s": "OBJ face index out of range: %s",
+    "OBJ 文件里没有可用的顶点/面": "OBJ file has no usable vertices/faces",
+    "只支持 STL / OBJ 模型文件（得到 %s）":
+        "Only STL / OBJ model files are supported (got %s)",
+    "无扩展名": "no extension",
+    "载体网格为空": "Host mesh is empty",
+    "载体顶面不是水平平面（当前只支持平面模型：顶面须为水平平面，如平板 / 方块）":
+        "Host top is not horizontal (flat models only: the top face must "
+        "be a horizontal plane, e.g. a slab or block)",
+    "网格没有顶点": "Mesh has no vertices",
+    "叠色板没有可用的网格": "Color plate has no usable mesh",
+    "没有可贴合的叠色板对象": "No color plate object to fit",
+    "未设置载体模型文件，或文件不存在：%s":
+        "Host model file is not set or does not exist: %s",
+    "（空）": "(blank)",
+    "载体顶面不是水平平面（当前只支持平面模型）":
+        "Host top is not horizontal (only flat models are supported)",
+    "嵌入深度 %.2f mm 超过载体厚度 %.2f mm（需保留 %.2f mm 底壁）。请换更厚的载体，或改用「外凸（不开槽）」。":
+        "Embed depth %.2f mm exceeds host thickness %.2f mm "
+        "(need %.2f mm bottom wall). Use a thicker host or switch to "
+        "Raised (no slot).",
+    "照片区域超出载体顶面范围：板 %.1f×%.1f mm 放在顶面 (%.1f×%.1f mm) 内放不下（嵌入需要完整槽壁）。":
+        "Photo area exceeds the host top face: plate %.1f×%.1f mm does "
+        "not fit on top (%.1f×%.1f mm); embedding needs a full slot wall.",
+    "载体 %.1f × %.1f × %.1f mm\n顶面 Z=%.2f mm｜%s":
+        "Host %.1f × %.1f × %.1f mm\nTop Z=%.2f mm | %s",
+    "顶面平整 ✓": "flat top ✓",
+    "顶面不平整 ✗": "top not flat ✗",
+    "未知形状：%s": "Unknown shape: %s",
+    "形状尺寸必须大于 0": "Shape size must be greater than 0",
+    "模型尺寸无效": "Invalid model size",
+    "模型太小，无法做形状切割（至少 %.1f mm）":
+        "Model too small for a shape cut (needs at least %.1f mm)",
+    "模型网格为空": "Model mesh is empty",
+    "请先生成模型": "Generate a model first",
+    "切割校验未通过，已撤销切割：边界边 %d / 跨材质非流形 %d / 零面积面 %d；"
+    "边框：包围盒%s、厚度%s、轮廓%s（内侧 %d/%d，外侧命中 %d/%d）":
+        "Cut validation failed; cut reverted: boundary edges %d / "
+        "cross-material non-manifold %d / zero-area faces %d; border: "
+        "bbox %s, thickness %s, contour %s (inside %d/%d, outside hit %d/%d)",
 }
 
 

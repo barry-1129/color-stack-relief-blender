@@ -1,6 +1,113 @@
 # 版本变更
 
-当前版本 **v1.1.0**。更早版本不再在仓库中保留。
+当前版本 **v1.2.2**。更早版本不再在仓库中保留。
+
+## v1.2.2（中英文文案与代码校准：系统词典回翻、窄栏截断、新模块报错未翻译）
+
+### 问题（用户截图反馈：插件英文界面 + Blender 中文界面）
+
+1. 第 2 步「生成预览图」按钮显示成中文「生成预览」：面板给 `operator(..., text=...)` 传了显式英文，但没带 `text_ctxt`，Blender 自带 zh_HANS 词典在 `Operator` 上下文把 `Generate Preview` 二次翻译回中文（实测同上下文还有 `Shape Cut → 形状切割`、`Clear Mask → 清除遮罩`）。
+2. 窄侧栏里英文按钮 / 提示被截断：`Drag on the previ…ep; release to trim`、`Auto C…`、`Clear C…`。
+3. v1.2.0 / v1.2.1 新增核心模块 `host_fit.py` / `shape_cut.py` 直接 `raise ValueError("中文…")`，`HF.summary()` 也直接输出中文，英文界面会露出中文报错与摘要。
+
+### 修复
+
+- `panels.py`：全部 109 处 `label / operator / prop` 的 `text=I.t(...)` 统一加 `text_ctxt=_TC`（`C.I18N_CONTEXT="cstack_ui"`），自定义上下文下 Blender 词典查不到，显式文本不再被回翻。
+- `i18n.py`：
+  - 三处算子标签改为不与系统词典碰撞的英文：`生成预览图 → Make Preview`、`形状切割 → Cut to Shape`、`清除抠图 → Clear Cut`（F3 搜索 / 界面按钮都不会再回翻成中文）。
+  - 第 2 步按钮 / 提示压短：`Auto Cut`、`Brush Fix`、`Clear Cut`、`Drag a box; release crops`、`Outline on: keep inside only`、`Cutout: %.0f%% kept (no bg)`、`Auto Cut: subject only (no bg)`、`Brush Fix: erase; Shift restores`；裁切读数改为 `Trimmed T… B… L… R… | W×H`。
+  - 其余 30+ 条面板长说明英文按短行加 `\n` 折行（`label` 不自动换行，只做中段省略），中文原文不变。
+  - 新增 26 条贴合 / 形状切割报错与摘要译文；载体摘要拆成两行（`载体 … mm\n顶面 Z=…｜…`），不再被窄栏截断。
+- `core/host_fit.py` / `core/shape_cut.py`：导入 `i18n`，所有用户可见的 `raise ValueError(...)` 与 `HF.summary()` 改经 `I.t(...)`。
+- `README.md`：安装目录树补 `host_fit.py` / `shape_cut.py`，仓库表补 `samples/`（20mm 立方体样例 STL），版本号与示例安装包名同步 1.2.2。
+- 探针同步：`t_probe_preprocess_v1021.py` 断言 `生成预览图 → Make Preview`；`t_probe_layout_v1019.py` 版本断言 1.2.2；`t_probe_blt_v161.py` 白名单覆盖 `(blank)` 等新值（`（空）→ (blank)` 避免 `(empty)` 碰撞）。
+- 版本四处同步 1.2.2；打包 `叠色浮雕工坊_v1.2.2.zip`，归档轮换。
+
+## v1.2.1（后处理形状切割：矩形 / 圆形 / 心形，拖拽调整并校验水密性与边框）
+
+### 需求（用户 2026-12-26）
+
+在后处理步骤中新增形状切割：① 形状有**矩形、圆形、心形**；② 所有形状**只能在生成的模型中拖拽调整大小**（面板不提供数值输入）；③ 切割后**校验水密性和边框**。
+
+### 实现
+
+- 新 `ColorStackRelief/core/shape_cut.py`：
+  - 纯 2D 几何：三种轮廓逆时针、归一化到以 `(cx, cy)` 为中心的 `w × h` 包围盒（圆 96 段含四极值点、心形经典参数曲线归一化）；`clamp_shape` 把尺寸/中心钳制在模型 XY 包围盒内（最小 4mm，圆/心形强制宽=高）；`shape_from_pointer` 拖拽公式（矩形 `2|dx|/2|dy|`、圆 `2·hypot`、心形 `2·max`）。
+  - `apply_shape_cut(obj, kind, cx, cy, w, h)` 对整件（主对象 + `cstack_part=="base"` 底板子对象）用拉伸贯穿棱柱做 `BOOLEAN(INTERSECT, MANIFOLD)`；刀口侧壁面按切前快照逐级半径（0.40 / 1.50 / 4.00 / 50.0 mm）回填原材质；`_clean_slivers` 清理布尔残留的 7.6e-6 级微片与共线三角片。
+  - `validate_cut`：水密（边界边 0 / 跨材质非流形 0 / 零面积面 0）+ 边框（切后包围盒 == 轮廓包围盒 ±0.12mm、底面不变且顶面不超过原最高点、剩余厚度 ≥ 0.2mm、沿轮廓 64 点内外各偏 0.20mm 共 128 条竖直射线逐点校验命中）；失败整体回滚（恢复每个对象旧网格、删新网格）并抛 `ValueError`。
+  - 已贴合给定载体的模型（`cstack_host_obj`）拒绝切割。
+- `operators.py`：新算子 `CSTACK_OT_shape_cut`（`cstack.shape_cut`）—— 3D 视口 `invoke` 进入模态（左键拖动调大小、Shift+左键拖动平移、右键/回车应用、Esc 取消恢复原参数；橙色轮廓曲线 `show_in_front` 显示在模型上方）；非视口/后台走 `execute` 用已存参数直接切；无模型或贴合载体时拒绝并写状态文案；完成后回写 `shape_cut_*` 与详情（网格检查 / 边框校验 / 外形）。
+- `props.py`：`shape_cut_kind`（矩形 / 圆形 / 心形）、`shape_cut_x / y / w / h`（进 `_PRESERVE_ATTRS`；尺寸属性不暴露在面板输入）。
+- `panels.py`：第 4 步 · 后期处理面板新增形状切割区块（形状选择、只读「当前形状」或「形状大小只在生成的模型上拖拽调整」提示、执行按钮、操作提示）。
+- `i18n.py`：新增 46 条中英译文（`I.t` 常量键 387，缺译 0、占位符不符 0）。
+- `README.md` / `CHANGELOG.md` / `交付说明_v1.2.1.md`；版本四处同步 1.2.1。
+- 新探针 `tests/t_probe_shape_cut_v121.py`（65 项）：纯几何（轮廓/钳制/拖拽/心形凹口）、三种形状端到端切割（五模式兼容性另由开发脚本实测）、水密与边框校验、刀口回填、回滚、贴合拒绝、算子成功/失败路径、属性/注册/i18n；注册进 `tests/runall.py`（`shape_cut_v121`）。
+
+## v1.2.0（给定模型贴合：叠色平板嵌入开槽 / 外凸，导出整件）
+
+### 需求（用户 2026-12-26）
+
+给定一个**平面模型**，把叠色照片贴上去，支持**嵌入**（模型开槽，与表面齐平）与**不嵌入**
+（外凸）两种方案；流程：① 导入模型 → ② 导入照片并确认位置 / 大小 / 是否嵌入 →
+③ 照片建模生成 → ④ 导出整个模型。
+
+### 实现
+
+- 新 `ColorStackRelief/core/host_fit.py`：STL（二进制 / ASCII）与 OBJ 纯解析；载体包围盒、
+  厚度、水平顶面面积质心 / 范围分析，顶面不平整时明确拒绝；导入预览对象（`cstack_host_preview`）。
+- **外凸**：整块叠色板（主对象 + single 的 0.40 mm 白底板子对象）底面贴载体顶面；
+  **嵌入**：载体顶面按整板外框用 `BOOLEAN`（`MANIFOLD`）开矩形槽，槽深 = 整件实际厚度、
+  板顶与载体顶面齐平；槽深 ≥ 载体厚度 − 0.20 mm 或照片区域超出顶面时拒绝生成；
+  开槽后 `boundary == 0` 校验。平移直接写进 mesh 顶点（导出读的是本地坐标）。
+- `generation.generate()` 在 `_generate_impl` 后执行贴合并返回 `host` 统计；
+  `export_all()` 把载体作为独立部件（追加 `HOST` 材质槽，单材质 = 一个耗材槽；
+  3MF / OBJ 都带；不拆部件时并入主几何，不重复输出）。
+- `exporters._emit_model_xml` 的板材居中把 extra parts 一并计入包围盒（载体比照片板大时
+  整件不会偏出平台）。
+- props：`host_enabled / host_file / host_embed / host_x / host_y / host_info`
+  （进 `_PRESERVE_ATTRS` 与 `as_params()["host"]`）；新面板「给定模型贴合（可选）」；
+  新算子 `cstack.host_import` / `cstack.host_clear`；`cstack.clear` 一并清除载体。
+- i18n 新增 29 条中英文案；新探针 `tests/t_probe_hostfit_v120.py`（44 项）；
+  版本四处同步 1.2.0。
+
+## v1.1.1（12-20 梯度卡 Beer-Lambert 标定：CMYK 与 RYBW 呈色优化）
+
+### 需求（用户 2026-12-24）
+
+- 读取 `material-calibration/calibration_results.json`（2026-12-20 实拍白/黑底 ×
+  5 色梯度卡反解的耗材 Beer-Lambert 参数），优化插件内 CMYK 与 RYBW 的标定颜色。
+
+### 修法（解析映射，无新增拟合自由度）
+
+- 源模型 `C(t) = E + (C0 - E)·exp(-k·t)`，RGB 顺序、linear RGB、t 单位 mm、源卡层高 0.08 mm；
+  插件单层层高 0.10 mm。令 `q = exp(-k·0.10)`、`t = √q`、`s = E/C0_white·(1-q)`，
+  并按单层反射不超过理想白纸封顶 `s ≤ 1-q`。插件反射模型对同一料 n 层给出
+  `I_n = E/C0 + (1-E/C0)·q^n`，与 Beer-Lambert 前向逐通道等价（|ΔsRGB| < 1e-6）。
+- `C0_white` 归一化：源卡零厚度白底实测约 0.55 线性（未过曝），插件白底反射 b=1，
+  故 E 必须除以本料 `C0_white`；k 是比值不受影响。
+- 更新 `_CMYK_FIT_T/S` 的 C/M/Y 与 `_RYBW_T/S` 的 R/Y/B（Y 与 CMYK 为同一卷黄料，数值一致）；
+  W 无 12-20 新标定，沿用 11-15 值；`_CMYK_MEASURED_SRGB` 35 格镜像锚点表逐位不变
+  （≤4 层镜像仍优先查该表）；生产链路 b=1.0 与所有几何、导出逻辑不变。
+
+### 验证（12-20 白底梯度卡，ΔE76 均值/最大；sRGB→Lab 呈现域，与 `t_probe_r53.py` 同口径）
+
+| 色组 | 色 | 11-15 旧表 | 12-20 新表 |
+|---|---|---|---|
+| CMYK | C | 16.07 / 18.33 | **7.07 / 9.97** |
+| CMYK | M | 13.55 / 17.70 | **11.56 / 16.85** |
+| CMYK | Y | 18.48 / 22.39 | **9.86 / 13.24** |
+| RYBW | R | 26.40 / 29.84 | **8.50 / 10.79** |
+| RYBW | Y | 22.87 / 27.57 | **9.86 / 13.24** |
+| RYBW | B | 27.56 / 30.49 | **7.04 / 11.72** |
+
+- 新增防漂移基准 `calib/calib_1220_st.json` 与裁判数据 `calib/gradcard_1220/*.csv`；
+  `t_probe_r53.py` 16/16、`t_probe_r38.py`、`t_probe_basis_v109.py` 适配通过。
+- 全量无头回归 54/54（tree 44 + inst 10，`[FAIL]`/Traceback 0）；i18n 审计 0 缺失。
+- 默认保存目录统一（2026-12-25）：`DEFAULT_EXPORT_DIR` 与 `tests/pack.py` 交付落点
+  从桌面「叠色浮雕工坊文件夹」改到 `D:\AI项目文件夹\叠色浮雕`（归档目录），
+  打包自动把旧 `00_最新版_*` / `04_源码快照_*` 轮换到 `01_历史版本/`；同步
+  operators / props / i18n / README 与导出落点、安装包探针的断言。
+- 版本四处同步 1.1.1（manifest / `ADDON_VERSION` / `ADDON_VERSION_STR` / `bl_info`）。
 
 ## v1.1.0（GitHub 发布前审核校对：代码清理与文档一致性）
 

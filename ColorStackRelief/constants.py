@@ -13,8 +13,8 @@ import os
 ADDON_ID = "color_stack_relief"
 ADDON_NAME = "叠色浮雕工坊"
 ADDON_NAME_EN = "ColorStack Relief"
-ADDON_VERSION = (1, 1, 0)
-ADDON_VERSION_STR = "1.1.0"
+ADDON_VERSION = (1, 2, 2)
+ADDON_VERSION_STR = "1.2.2"
 
 # 【v1.16.1】BLT 免疫上下文。用户 Blender 界面语言 = 简体中文时，Blender 自带
 # zh_HANS 词典会把我们英文模式输出的**常见英文词**二次翻译（Language→语言、
@@ -28,14 +28,16 @@ ADDON_DESC = "导入图片 → 自动分析颜色 → 按叠色原理生成可�
 ADDON_AUTHOR = "barry"
 ADDON_BLENDER_MIN = (4, 2, 0)
 
-# 生成文件（3MF / OBJ / MTL）的默认落点：桌面「叠色浮雕工坊文件夹」。
+# 生成文件（3MF / OBJ / MTL）的默认落点：D:\AI项目文件夹\叠色浮雕。
 # 【v1.7.7 起是**唯一**默认落点】此前 operators._default_export_dir 还有一条
 # "已打开 .blend 就落到 .blend 旁边"的兜底 —— 于是用户存过工程之后，导出文件
 # 悄悄换了地方，桌面那个文件夹反而是空的。现在与 .blend 无关；面板上的
 # 「导出目录」仍可手改（那是用户显式选择）。
+# 【v1.1.1 / 2026-12-25】归档自 2026-11-23 迁至 D:\AI项目文件夹\叠色浮雕，
+# 但本常量仍写死桌面「叠色浮雕工坊文件夹」，导致每次导出/打包都把文件吐回桌面、
+# 与归档分叉。按用户要求统一默认落点到 D 盘归档根目录。
 # 路径在这里算一次，props 与 operators 共用，避免两份字面量各自漂移。
-DEFAULT_EXPORT_DIR = os.path.join(
-    os.path.expanduser("~"), "Desktop", "叠色浮雕工坊文件夹")
+DEFAULT_EXPORT_DIR = r"D:\AI项目文件夹\叠色浮雕"
 
 # ---------------------------------------------------------------------------
 # 基础色键表（sRGB 0..1，用于写入材质与 3MF 颜色）

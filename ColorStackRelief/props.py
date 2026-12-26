@@ -44,6 +44,9 @@ _PRESERVE_ATTRS = (
     "mix_group", "color_basis", "color_match",
     "lanyard", "lanyard_inner_r_mm", "lanyard_outer_r_mm",
     "lanyard_thickness_mm",
+    "shape_cut_kind", "shape_cut_x", "shape_cut_y",
+    "shape_cut_w", "shape_cut_h",
+    "host_enabled", "host_file", "host_embed", "host_x", "host_y", "host_info",
     "export_dir", "file_stem", "export_3mf", "export_obj",
     "back_image", "back_image_path", "back_mirror",
     "post_front_mm", "post_engrave_mm",
@@ -136,6 +139,15 @@ def _lanyard_items(self, context):
          I.t("外置：圆环凸出在模型顶边外，与模型融合成一体")),
         ("internal", I.t("内置挂绳孔"),
          I.t("内置：在模型内打通一个竖直圆孔")),
+    ]
+
+
+def _shape_cut_items(self, context):
+    """后处理形状切割三档（v1.2.1）：矩形 / 圆形 / 心形。"""
+    return [
+        ("rect", I.t("矩形"), I.t("按矩形轮廓裁切模型")),
+        ("circle", I.t("圆形"), I.t("按圆形轮廓裁切模型")),
+        ("heart", I.t("心形"), I.t("按心形轮廓裁切模型")),
     ]
 
 
@@ -565,12 +577,54 @@ def _make_props_class():
             soft_max=5.0,
         )
 
+        # ---- 形状切割（v1.2.1）----
+        # 尺寸 / 中心只由「在模型上拖拽」更新；面板不提供数值输入框
+        shape_cut_kind: EnumProperty(
+            translation_context=_TC,
+            name=I.t("形状"),
+            description=I.t("形状切割使用的轮廓：矩形 / 圆形 / 心形"),
+            items=_shape_cut_items,
+            default=0,
+        )
+        shape_cut_x: FloatProperty(
+            translation_context=_TC,
+            name=I.t("形状中心 X (mm)"),
+            description=I.t("形状中心在模型坐标系里的 X（在模型上拖拽后写入）"),
+            default=0.0,
+            soft_min=-500.0,
+            soft_max=500.0,
+        )
+        shape_cut_y: FloatProperty(
+            translation_context=_TC,
+            name=I.t("形状中心 Y (mm)"),
+            description=I.t("形状中心在模型坐标系里的 Y（在模型上拖拽后写入）"),
+            default=0.0,
+            soft_min=-500.0,
+            soft_max=500.0,
+        )
+        shape_cut_w: FloatProperty(
+            translation_context=_TC,
+            name=I.t("形状宽 (mm)"),
+            description=I.t("轮廓宽度（圆形 / 心形宽高相等；在模型上拖拽后写入）"),
+            default=0.0,
+            min=0.0,
+            soft_max=500.0,
+        )
+        shape_cut_h: FloatProperty(
+            translation_context=_TC,
+            name=I.t("形状高 (mm)"),
+            description=I.t("轮廓高度（圆形 / 心形宽高相等；在模型上拖拽后写入）"),
+            default=0.0,
+            min=0.0,
+            soft_max=500.0,
+        )
+
         # ---------------- 导出 ----------------
         export_dir: StringProperty(
             translation_context=_TC,
             name=I.t("导出目录"),
-            description=I.t("3MF / OBJ 的保存位置。留空则导出时落到桌面"
-                           "「叠色浮雕工坊文件夹」并自动创建"),
+            description=I.t("3MF / OBJ 的保存位置。留空则导出时落到 D 盘"
+                           "「AI项目文件夹\\叠色浮雕」并自动创建"),
             subtype="DIR_PATH",
             default="",
         )
@@ -698,6 +752,54 @@ def _make_props_class():
         last_volume_cm3: FloatProperty(
             translation_context=_TC, default=0.0,
             description=I.t("上一版模型的实体体积"))
+
+        # ---- 给定模型贴合（v1.2.0）----
+        # 用户流程：导入模型 → 照片位置/大小/嵌入开关 → 生成 → 导出整件。
+        # 照片大小沿用「模型与尺寸」的 size_mm；这里只管位置与嵌入。
+        host_enabled: BoolProperty(
+            translation_context=_TC,
+            name=I.t("贴合到给定模型"),
+            description=I.t("打开后，生成时把叠色平板贴到导入的载体模型上，"
+                            "导出时载体一起输出"),
+            default=False,
+        )
+
+        host_file: StringProperty(
+            translation_context=_TC,
+            name=I.t("载体模型文件"),
+            description=I.t("STL / OBJ 模型文件（平面模型：顶面须为水平平面）"),
+            subtype="FILE_PATH",
+            default="",
+        )
+
+        host_embed: BoolProperty(
+            translation_context=_TC,
+            name=I.t("嵌入（开槽齐平）"),
+            description=I.t("打开：在载体顶面开槽，叠色板嵌入后与顶面齐平；"
+                            "关闭：不开槽，叠色板直接凸出在顶面上"),
+            default=False,
+        )
+
+        host_x: FloatProperty(
+            translation_context=_TC,
+            name=I.t("照片中心 X 偏移 (mm)"),
+            description=I.t("照片区域中心相对载体顶面中心的 X 偏移"),
+            default=0.0, soft_min=-500.0, soft_max=500.0,
+        )
+
+        host_y: FloatProperty(
+            translation_context=_TC,
+            name=I.t("照片中心 Y 偏移 (mm)"),
+            description=I.t("照片区域中心相对载体顶面中心的 Y 偏移"),
+            default=0.0, soft_min=-500.0, soft_max=500.0,
+        )
+
+        host_info: StringProperty(
+            translation_context=_TC,
+            name=I.t("载体信息"),
+            description=I.t("导入载体后显示的尺寸与顶面信息"),
+            default="",
+        )
 
         # ---- 抠图蒙版读写（v1.0.23）----
         def matte_array(self):
@@ -841,6 +943,12 @@ def _make_props_class():
                 "lanyard_inner_r_mm": self.lanyard_inner_r_mm,
                 "lanyard_outer_r_mm": self.lanyard_outer_r_mm,
                 "lanyard_thickness_mm": self.lanyard_thickness_mm,
+                # v1.2.0：给定模型贴合（关闭或没选文件时为 None，生成不变）
+                "host": ({"file": self.host_file,
+                          "embed": bool(self.host_embed),
+                          "x": float(self.host_x),
+                          "y": float(self.host_y)}
+                         if (self.host_enabled and self.host_file) else None),
             }
 
     CSTACK_Properties.__name__ = "CSTACK_Properties"
